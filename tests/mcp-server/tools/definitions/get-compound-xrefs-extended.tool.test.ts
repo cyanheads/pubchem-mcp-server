@@ -541,6 +541,14 @@ describe('getCompoundXrefs — CAS and EC from PUG View (#77)', () => {
     expect(description).toMatch(/RN \(every registry number[^)]*unranked[^)]*deprecated/);
   });
 
+  it('describes TaxonomyID as linked organisms, often laboratory and model ones, not where the compound occurs (#110)', () => {
+    const description = getCompoundXrefs.input.shape.xrefTypes.description ?? '';
+
+    expect(description).toContain(
+      'TaxonomyID (NCBI Taxonomy IDs of organisms PubChem links the compound to, often laboratory and model organisms and sometimes a source organism, and not a list of the organisms it occurs in)',
+    );
+  });
+
   it('returns CAS and EC with source counts on both surfaces', async () => {
     mockClient.getHeadingXrefs
       .mockResolvedValueOnce([{ id: '64-17-5', sourceCount: 24 }])
