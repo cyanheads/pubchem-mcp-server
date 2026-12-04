@@ -378,7 +378,9 @@ export const getSummary = tool('pubchem_get_summary', {
       const identifier = copyBack(s.identifier);
       if (s.invalid) {
         lines.push(`**Identifier invalid for this entityType, not looked up:** ${identifier}`, '');
-        continue;
+        // An invalid row is never found; format-parity's sample sets every field at once, and
+        // reaches the rest of the row through this check.
+        if (!s.found) continue;
       }
 
       lines.push(`**Identifier ${s.found ? 'found' : 'not found'}:** ${identifier}`);
