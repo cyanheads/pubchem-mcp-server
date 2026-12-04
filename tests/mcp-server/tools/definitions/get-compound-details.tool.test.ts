@@ -3,10 +3,11 @@
  * @module mcp-server/tools/definitions/get-compound-details.test
  */
 
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundDetails } from '@/mcp-server/tools/definitions/get-compound-details.tool.js';
-import { readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
+import { readBlockquotes, readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
 import { formatBlock } from '../../../helpers/read-back.js';
 
 const mockClient = {
@@ -14,6 +15,8 @@ const mockClient = {
   getDescription: vi.fn(),
   getSynonyms: vi.fn(),
   getClassification: vi.fn(),
+  getLiveStatus: vi.fn(),
+  getPreferredCids: vi.fn(),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -22,6 +25,11 @@ vi.mock('@/services/pubchem/pubchem-client.js', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // PubChem's answer for compounds that are all live (#105): each CID live, none replaced.
+  mockClient.getLiveStatus.mockImplementation(
+    async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
+  );
+  mockClient.getPreferredCids.mockResolvedValue(new Map());
 });
 
 describe('getCompoundDetails handler', () => {
@@ -983,7 +991,7 @@ describe('getCompoundDetails reads an empty properties list as the default core 
       const sc = result.structuredContent as Structured;
       expect(sc.compounds[0]).toMatchObject({ cid: 2244, found: true });
       const text = (result.content[0] as { type: 'text'; text: string }).text;
-      expect(text).toContain('## CID 2244 (found)');
+      expect(text).toContain('## CID 2244 (found, live)');
       expect(readTrailerValue(text, 'Formula')).toBe('C9H8O4');
     },
   );
@@ -1039,7 +1047,8 @@ const PUBCHEM_RECORDS = new Map<number, Record<string, unknown>>([
 
 /** Answers getProperties as PUG REST's property table does: each row holds the CID and the
  * requested properties the compound has, so a CID with no record (1234567890) comes back as its
- * CID alone — and so does a real compound holding none of the requested properties. */
+ * CID alone — and so does a real compound holding none of the requested properties. CID
+ * 130000000 is non-live, with no preferred CID (sids, 2026-12-03). */
 function servePubChemRows() {
   mockClient.getProperties.mockImplementation(async (cids: number[], props: string[]) =>
     cids.map((CID) => {
@@ -1049,6 +1058,9 @@ function servePubChemRows() {
         ...Object.fromEntries(props.flatMap((p) => (p in record ? [[p, record[p]]] : []))),
       };
     }),
+  );
+  mockClient.getLiveStatus.mockImplementation(
+    async (cids: number[]) => new Map(cids.map((cid) => [cid, cid !== 130000000])),
   );
 }
 
@@ -1076,10 +1088,10 @@ describe('getCompoundDetails finds a real compound that lacks every requested pr
 
     expect(result.isError).toBeFalsy();
     expect((result.structuredContent as Structured).compounds).toEqual([
-      { cid: 130000000, found: true, properties: {} },
+      { cid: 130000000, found: true, live: false, properties: {} },
     ]);
     const text = formatBlock(result);
-    expect(text).toContain('## CID 130000000 (found)');
+    expect(text).toContain('## CID 130000000 (found, non-live)');
     expect(readTrailerValue(text, 'Title')).toBeUndefined();
     expect(readTrailerValue(text, 'Formula')).toBeUndefined();
     expect(readCommonMark(text)).toContain(
@@ -1094,7 +1106,7 @@ describe('getCompoundDetails finds a real compound that lacks every requested pr
     });
 
     expect((result.structuredContent as Structured).compounds).toEqual([
-      { cid: 130000000, found: true, properties: { MolecularFormula: 'C10H14N2O' } },
+      { cid: 130000000, found: true, live: false, properties: { MolecularFormula: 'C10H14N2O' } },
     ]);
     expect(readTrailerValue(formatBlock(result), 'Formula')).toBe('C10H14N2O');
   });
@@ -1119,9 +1131,9 @@ describe('getCompoundDetails finds a real compound that lacks every requested pr
     });
 
     expect((result.structuredContent as Structured).compounds).toEqual([
-      { cid: 2662, found: true, properties: { Title: 'Celecoxib' } },
+      { cid: 2662, found: true, live: true, properties: { Title: 'Celecoxib' } },
       { cid: 1234567890, found: false, properties: {} },
-      { cid: 130000000, found: true, properties: {} },
+      { cid: 130000000, found: true, live: false, properties: {} },
     ]);
   });
 });
@@ -1162,5 +1174,190 @@ describe('getCompoundDetails returns Title in its default property set (#101)', 
       IUPACName: '4-[5-(4-methylphenyl)-3-(trifluoromethyl)pyrazol-1-yl]benzenesulfonamide',
     });
     expect(readTrailerValue(formatBlock(result), 'Title')).toBeUndefined();
+  });
+});
+
+// ── Non-live CIDs carry live: false and their preferred CID (#105) ─────────
+
+/** Statuses as PubChem returned them (sids and cids_type=preferred, 2026-12-03): CIDs 10 and
+ * 130000000 are non-live, and PubChem prefers CID 135402006 in place of 10. */
+const LIVE = new Map([
+  [10, false],
+  [2244, true],
+  [130000000, false],
+]);
+const PREFERRED = new Map([[10, 135402006]]);
+const NO_RECORD = 999999999;
+
+/** A property row per CID — the CID alone for one PubChem has no record of — and each status
+ * lookup answering for the CIDs it holds, as the real lookups do. */
+function serveStatuses() {
+  mockClient.getProperties.mockImplementation(async (cids: number[]) =>
+    cids.map((CID) => (CID === NO_RECORD ? { CID } : { CID, MolecularFormula: 'C9H8O4' })),
+  );
+  mockClient.getLiveStatus.mockImplementation(
+    async (cids: number[]) =>
+      new Map(cids.flatMap((cid) => (LIVE.has(cid) ? [[cid, LIVE.get(cid)!] as const] : []))),
+  );
+  mockClient.getPreferredCids.mockImplementation(
+    async (cids: number[]) =>
+      new Map(
+        cids.flatMap((cid) => (PREFERRED.has(cid) ? [[cid, PREFERRED.get(cid)!] as const] : [])),
+      ),
+  );
+}
+
+type StatusStructured = {
+  compounds: Array<{ cid: number; found: boolean; live?: boolean; preferredCid?: number }>;
+  notice?: string;
+};
+
+/** The notice as content[] carries it: the trailer block quote following the format block. */
+const noticeText = (result: Result) =>
+  readBlockquotes(
+    result.content.map((block) => (block as { type: 'text'; text: string }).text).join('\n\n'),
+  );
+
+describe('getCompoundDetails reports non-live CIDs and their preferred CID (#105)', () => {
+  beforeEach(serveStatuses);
+
+  it('answers { cids: [10, 2244, 130000000, 999999999] } with each status on both surfaces', async () => {
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [10, 2244, 130000000, NO_RECORD],
+    });
+
+    expect(result.isError).toBeFalsy();
+    const [cid10, cid2244, cid130000000, missing] = (result.structuredContent as StatusStructured)
+      .compounds;
+    expect(cid10).toMatchObject({ cid: 10, found: true, live: false, preferredCid: 135402006 });
+    expect(cid2244).toMatchObject({ cid: 2244, found: true, live: true });
+    expect(cid2244).not.toHaveProperty('preferredCid');
+    expect(cid130000000).toMatchObject({ cid: 130000000, found: true, live: false });
+    expect(cid130000000).not.toHaveProperty('preferredCid');
+    expect(missing).toEqual({ cid: NO_RECORD, found: false, properties: {} });
+
+    const headings = readCommonMark(formatBlock(result))
+      .split('\n\n')
+      .filter((_, i, parts) => parts[i - 1] === '⟨heading_open⟩');
+    expect(headings).toEqual([
+      "CID 10 (found, non-live; PubChem's preferred record is CID 135402006)",
+      'CID 2244 (found, live)',
+      'CID 130000000 (found, non-live)',
+      `CID ${NO_RECORD} — not found in PubChem`,
+    ]);
+    expect((result.structuredContent as StatusStructured).notice).toBeUndefined();
+  });
+
+  it('reads the status of the found CIDs in one request, and preferred CIDs only for the non-live', async () => {
+    await runToolContract(getCompoundDetails, { cids: [10, 2244, 130000000, NO_RECORD] });
+
+    expect(mockClient.getLiveStatus).toHaveBeenCalledTimes(1);
+    expect(mockClient.getLiveStatus).toHaveBeenCalledWith(
+      [10, 2244, 130000000],
+      expect.any(AbortSignal),
+    );
+    expect(mockClient.getPreferredCids).toHaveBeenCalledTimes(1);
+    expect(mockClient.getPreferredCids).toHaveBeenCalledWith(
+      [10, 130000000],
+      expect.any(AbortSignal),
+    );
+  });
+
+  it('reads no preferred CID when every found CID is live', async () => {
+    const result = await runToolContract(getCompoundDetails, { cids: [2244] });
+
+    expect((result.structuredContent as StatusStructured).compounds[0]).toMatchObject({
+      live: true,
+    });
+    expect(mockClient.getPreferredCids).not.toHaveBeenCalled();
+  });
+
+  it('reads no status at all for a batch with no found CID', async () => {
+    const result = await runToolContract(getCompoundDetails, { cids: [NO_RECORD] });
+
+    expect(result.isError).toBeFalsy();
+    expect(mockClient.getLiveStatus).not.toHaveBeenCalled();
+    expect(mockClient.getPreferredCids).not.toHaveBeenCalled();
+  });
+
+  it('leaves live off every record, with a notice and no error, when the status lookup fails', async () => {
+    mockClient.getLiveStatus.mockRejectedValue(
+      new McpError(JsonRpcErrorCode.ServiceUnavailable, 'PubChem returned HTTP 503.'),
+    );
+
+    const result = await runToolContract(getCompoundDetails, { cids: [10, 2244] });
+
+    expect(result.isError).toBeFalsy();
+    const sc = result.structuredContent as StatusStructured;
+    for (const compound of sc.compounds) {
+      expect(compound).toMatchObject({ found: true });
+      expect(compound).not.toHaveProperty('live');
+      expect(compound).not.toHaveProperty('preferredCid');
+    }
+    expect(sc.notice).toBe(
+      'PubChem did not return whether CID 10, 2244 are live, so they carry no live field; retry the call to read it.',
+    );
+    expect(noticeText(result)).toEqual([sc.notice]);
+    expect(formatBlock(result)).toContain('## CID 10 (found)');
+    expect(mockClient.getPreferredCids).not.toHaveBeenCalled();
+  });
+
+  it('leaves preferredCid off a non-live record, with a notice, when the preferred lookup fails', async () => {
+    mockClient.getPreferredCids.mockRejectedValue(
+      new McpError(JsonRpcErrorCode.Timeout, 'PubChem did not respond in time.'),
+    );
+
+    const result = await runToolContract(getCompoundDetails, { cids: [10, 2244] });
+
+    expect(result.isError).toBeFalsy();
+    const sc = result.structuredContent as StatusStructured;
+    expect(sc.compounds[0]).toMatchObject({ cid: 10, live: false });
+    expect(sc.compounds[0]).not.toHaveProperty('preferredCid');
+    expect(sc.compounds[1]).toMatchObject({ cid: 2244, live: true });
+    expect(sc.notice).toBe(
+      'PubChem did not return the preferred CID of non-live CID 10, so it carries no preferredCid; retry the call to read it.',
+    );
+    expect(formatBlock(result)).toContain('## CID 10 (found, non-live)');
+  });
+
+  it('ends the call when the caller cancels during the status lookup', async () => {
+    mockClient.getLiveStatus.mockRejectedValue(
+      new McpError(JsonRpcErrorCode.RequestCancelled, 'PubChem request cancelled by the caller.'),
+    );
+
+    const result = await runToolContract(getCompoundDetails, { cids: [2244] });
+
+    expect(result.isError).toBe(true);
+    expect((result.structuredContent as { error: { code: number } }).error.code).toBe(
+      JsonRpcErrorCode.RequestCancelled,
+    );
+  });
+
+  it('reads the status before the PUG View fan-out, so it never waits behind it', async () => {
+    mockClient.getSynonyms.mockResolvedValue(['Aspirin']);
+
+    await runToolContract(getCompoundDetails, { cids: [10, 2244], includeSynonyms: true });
+
+    const preferredAt = mockClient.getPreferredCids.mock.invocationCallOrder[0]!;
+    for (const synonymsAt of mockClient.getSynonyms.mock.invocationCallOrder) {
+      expect(preferredAt).toBeLessThan(synonymsAt);
+    }
+  });
+
+  it('composes a status notice with a page notice in one notice', async () => {
+    mockClient.getLiveStatus.mockRejectedValue(
+      new McpError(JsonRpcErrorCode.ServiceUnavailable, 'PubChem returned HTTP 503.'),
+    );
+    mockClient.getSynonyms.mockResolvedValue(['a', 'b', 'c']);
+
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [2244],
+      includeSynonyms: true,
+      maxSynonyms: 1,
+    });
+
+    const { notice } = result.structuredContent as StatusStructured;
+    expect(notice).toContain('PubChem did not return whether CID 2244 is live');
+    expect(notice).toContain('pass synonymOffset=1 to continue');
   });
 });

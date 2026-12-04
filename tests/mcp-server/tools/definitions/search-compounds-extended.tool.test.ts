@@ -16,6 +16,8 @@ const mockClient = {
   searchByFormula: vi.fn(),
   searchByStructure: vi.fn(),
   getProperties: vi.fn(),
+  getLiveStatus: vi.fn(),
+  getPreferredCids: vi.fn(),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -24,6 +26,11 @@ vi.mock('@/services/pubchem/pubchem-client.js', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // PubChem's answer for compounds that are all live (#105): each CID live, none replaced.
+  mockClient.getLiveStatus.mockImplementation(
+    async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
+  );
+  mockClient.getPreferredCids.mockResolvedValue(new Map());
 });
 
 describe('searchCompounds handler — superstructure search', () => {
@@ -485,7 +492,7 @@ describe('searchCompounds handler — properties hydration edge cases', () => {
     const result = await searchCompounds.handler(input, ctx);
 
     expect(mockClient.getProperties).not.toHaveBeenCalled();
-    expect(result.results).toEqual([{ cid: 2244, identifier: 'aspirin' }]);
+    expect(result.results).toEqual([{ cid: 2244, identifier: 'aspirin', live: true }]);
     expect(getEnrichment(ctx).notice).toBeUndefined();
   });
 

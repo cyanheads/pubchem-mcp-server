@@ -6,10 +6,15 @@
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
+import type { AssayRecordStatus } from '@/services/pubchem/types.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
 
 const mockClient = {
   getEntitySummary: vi.fn(),
+  // PubChem's answer for an AID it never issued; vi.resetAllMocks() restores this default.
+  getAssayStatus: vi.fn(
+    async (_aid: number, _signal?: AbortSignal): Promise<AssayRecordStatus | null> => null,
+  ),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({

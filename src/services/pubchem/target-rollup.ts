@@ -1,27 +1,61 @@
 /**
  * @fileoverview Rolls a compound's parsed assay summary up to one summary per molecular target:
- * assay counts by outcome, the most potent Active value, and the identifier the target is named
- * and filtered by.
+ * assay counts by outcome, the most potent Active value among the potency measurements, and the
+ * identifier the target is named and filtered by.
  * @module services/pubchem/target-rollup
  */
 
 import type { ActivityValue, AssaySummary, TargetGroup } from './types.js';
+
+/**
+ * The measurements a target's potency is ranked by: half-maximal concentrations and binding
+ * constants, as the assay summary's depositors name them. Its `Activity Value [uM]` column also
+ * holds rate constants (Kinact, Vmax), plasma levels (Cmax, Cp), solubility, and unnamed values,
+ * and carries no per-row unit, so the name is the only rule.
+ */
+export const POTENCY_MEASUREMENTS = [
+  'IC50',
+  'EC50',
+  'AC50',
+  'GI50',
+  'CC50',
+  'LC50',
+  'Ki',
+  'Kd',
+  'Potency',
+] as const;
+
+const potencyKeys = new Set<string>(POTENCY_MEASUREMENTS.map((name) => name.toLowerCase()));
+
+/** A value named, whole and in any case, as one of the potency measurements: `Ac50` is AC50,
+ * while `pIC50` and `IC50 relative` are not IC50. An unnamed value never is one. */
+const isPotency = ({ name }: ActivityValue): boolean =>
+  name !== undefined && potencyKeys.has(name.trim().toLowerCase());
 
 /** The identifier a target is named by — one `pubchem_get_bioactivity` filters on. */
 export type TargetIdentifier =
   | { kind: 'gene'; geneId: number }
   | { kind: 'accession'; accession: string };
 
+/** An activity value with the AID that reported it. */
+interface AssayValue {
+  aid: number;
+  value: ActivityValue;
+}
+
 /** One molecular target across every assay of a compound that names it. */
 export interface TargetRollup {
   /** Distinct AIDs naming the target. */
   assayCount: number;
-  /** The lowest Active value, with the AID that reported it. */
-  bestActive?: { aid: number; value: ActivityValue };
+  /** The lowest value from an Active row among the potency measurements. */
+  bestActive?: AssayValue;
   /** Gene IDs in the target's identifier group, set only when there are several: the group is
    * then named by a protein accession its Gene IDs share, never by one of the genes. */
   groupGeneIdCount?: number;
   identifier: TargetIdentifier;
+  /** Set only when no Active value is a potency measurement: the lowest Active value outside
+   * them (a rate constant, a plasma level, an unnamed value). It never orders the target. */
+  lowestOtherActive?: AssayValue;
   /** AIDs per outcome as PubChem writes it ("Active", "Inactive", …). */
   outcomes: Map<string, number>;
 }
@@ -39,7 +73,8 @@ interface Tally {
    * multi-gene group's name. */
   accessionAssays: Map<string, number>;
   aids: Set<number>;
-  best?: { aid: number; value: ActivityValue };
+  best?: AssayValue;
+  other?: AssayValue;
   outcomes: Map<string, number>;
   target: { kind: 'group'; group: TargetGroup } | { kind: 'single'; identifier: TargetIdentifier };
 }
@@ -50,9 +85,14 @@ interface Tally {
  * AID counts once per target, with the outcome and values the parser recorded for that target.
  * AIDs naming no target are left out.
  *
- * Ordered by what the compound does to the target: Active with a value first (lowest value
- * first, across activity names, as every value is µM), then Active without one, then the rest;
- * ties go to the target in more assays, then to the identifier label.
+ * A target's most potent active value is the lowest value from an Active row whose measurement
+ * is one of {@link POTENCY_MEASUREMENTS}; every value shares the table's µM unit. A value the
+ * parser tagged with its own row's outcome came from a row that was not Active, so it counts
+ * for neither pick.
+ *
+ * Ordered by what the compound does to the target: Active with a potency value first (lowest
+ * first), then the other Active targets, whatever values outside the potency measurements they
+ * carry, then the rest; ties go to the target in more assays, then to the identifier label.
  */
 export function rollUpTargets(summary: AssaySummary): TargetRollup[] {
   const groupOf = new Map<string, number>();
@@ -99,7 +139,11 @@ export function rollUpTargets(summary: AssaySummary): TargetRollup[] {
     }
     if (outcome !== 'Active') return;
     for (const value of values) {
-      if (!tally.best || value.value < tally.best.value.value) tally.best = { aid, value };
+      // A value tagged with its own row's outcome came from a row that was not Active.
+      if (value.outcome !== undefined) continue;
+      const pick = isPotency(value) ? 'best' : 'other';
+      const current = tally[pick];
+      if (!current || value.value < current.value.value) tally[pick] = { aid, value };
     }
   };
 
@@ -117,6 +161,7 @@ export function rollUpTargets(summary: AssaySummary): TargetRollup[] {
       outcomes: tally.outcomes,
     };
     if (tally.best) rollup.bestActive = tally.best;
+    else if (tally.other) rollup.lowestOtherActive = tally.other;
     if (tally.target.kind === 'group' && tally.target.group.geneIds.length > 1) {
       rollup.groupGeneIdCount = tally.target.group.geneIds.length;
     }
@@ -157,8 +202,13 @@ function representative({ target, accessionAssays }: Tally): TargetIdentifier {
   return { kind: 'accession', accession };
 }
 
+const measure = ({ name, value, unit }: ActivityValue): string =>
+  [name, String(value), unit].filter(Boolean).join(' ');
+
 /** `Active in 253 of 351 assays (Inactive 1, Inconclusive 4, Unspecified 93); most potent
- * active: IC50 0.000029 uM (AID 1956454)`. */
+ * active: IC50 0.000029 uM (AID 1956454)`, or for a target whose Active values are all outside
+ * the potency measurements, `Active in 1 of 1 assay; lowest active value outside the potency
+ * measurements: Kinact 0.018 uM (AID 459696)`. */
 export function targetStatement(t: TargetRollup): string {
   const active = t.outcomes.get('Active') ?? 0;
   const rank = (o: string) => {
@@ -172,9 +222,10 @@ export function targetStatement(t: TargetRollup): string {
   let text = `Active in ${active} of ${t.assayCount} assay${t.assayCount === 1 ? '' : 's'}`;
   if (others.length > 0) text += ` (${others.join(', ')})`;
   if (t.bestActive) {
-    const { name, value, unit } = t.bestActive.value;
-    const measure = [name, String(value), unit].filter(Boolean).join(' ');
-    text += `; most potent active: ${measure} (AID ${t.bestActive.aid})`;
+    text += `; most potent active: ${measure(t.bestActive.value)} (AID ${t.bestActive.aid})`;
+  } else if (t.lowestOtherActive) {
+    const { value, aid } = t.lowestOtherActive;
+    text += `; lowest active value outside the potency measurements: ${measure(value)} (AID ${aid})`;
   }
   return text;
 }

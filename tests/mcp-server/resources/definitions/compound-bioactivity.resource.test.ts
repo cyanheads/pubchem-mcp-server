@@ -128,6 +128,43 @@ describe('compoundBioactivityResource', () => {
     ]);
   });
 
+  it("reads a target Active when any of its rows is, and tags a differing row's value (#107)", async () => {
+    serveRows([
+      [1347031, 'PGR agonism', 'Inconclusive', 'ABB72139', 5241, '', ''],
+      [1347031, 'PGR agonism', 'Active', 'ABB72139', 5241, '', ''],
+      [2283747, 'AR antagonism', 'Active', '', 367, 62.323, 'AC50'],
+      [2283747, 'AR antagonism', 'Inactive', '', 367, 0.000143155, 'AC50'],
+    ]);
+
+    const result = await read();
+
+    expect(result).toEqual({
+      cid: 2244,
+      totalAssays: 2,
+      activeCount: 2,
+      results: [
+        {
+          aid: 1347031,
+          assayName: 'PGR agonism',
+          outcome: 'Active',
+          targetAccession: 'ABB72139',
+          targetGeneId: 5241,
+          activityValues: [],
+        },
+        {
+          aid: 2283747,
+          assayName: 'AR antagonism',
+          outcome: 'Active',
+          targetGeneId: 367,
+          activityValues: [
+            { name: 'AC50', value: 62.323, unit: 'uM' },
+            { name: 'AC50', value: 0.000143155, unit: 'uM', outcome: 'Inactive' },
+          ],
+        },
+      ],
+    });
+  });
+
   it('caps the results at 25 while counting every assay', async () => {
     serveRows(
       Array.from({ length: 30 }, (_, i) => [i + 1, `Assay ${i + 1}`, 'Active', '', '', '', '']),

@@ -46,6 +46,7 @@ const positiveIntegerInputs = [
   ['pubchem_get_compound_interactions', 'cid', { cid: 2244 }, '/properties/cid'],
   ['pubchem_get_bioactivity', 'cid', { cid: 2244 }, '/properties/cid'],
   ['pubchem_get_bioactivity', 'targetGeneId', { cid: 2244 }, '/properties/targetGeneId'],
+  ['pubchem_get_bioactivity', 'aid.0', { cid: 2244, aid: [1000] }, '/properties/aid/items'],
   ['pubchem_get_compound_3d_structure', 'cid', { cid: 2244 }, '/properties/cid'],
   ['pubchem_get_compound_3d_structure', 'maxAtoms', { cid: 2244 }, '/properties/maxAtoms'],
   ['pubchem_get_compound_3d_structure', 'maxBonds', { cid: 2244 }, '/properties/maxBonds'],
@@ -133,13 +134,14 @@ describe('CID tool inputs carry the 32-bit upper bound (#59)', () => {
 /** AIDs and NCBI Gene IDs share the CID's signed 32-bit range; an AID past it reaches PubChem as
  * a wrapped negative ID or a raw HTTP 400. */
 const int32IdInputs = positiveIntegerInputs.filter(
-  ([, field]) => field === 'aid' || field === 'targetGeneId',
+  ([, field]) => field === 'aid' || field === 'aid.0' || field === 'targetGeneId',
 );
 
 describe('AID and Gene ID tool inputs carry the 32-bit upper bound', () => {
-  it('covers search_compounds aid and get_bioactivity targetGeneId', () => {
+  it('covers search_compounds aid and get_bioactivity targetGeneId and aid items', () => {
     expect(int32IdInputs.map(([name, field]) => `${name}.${field}`)).toEqual([
       'pubchem_get_bioactivity.targetGeneId',
+      'pubchem_get_bioactivity.aid.0',
       'pubchem_search_compounds.aid',
     ]);
   });

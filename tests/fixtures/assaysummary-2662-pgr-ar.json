@@ -1,0 +1,1485 @@
+{
+  "Table": {
+    "Columns": {
+      "Column": [
+        "AID",
+        "Panel Member ID",
+        "SID",
+        "CID",
+        "Activity Outcome",
+        "Target Accession",
+        "Target GeneID",
+        "Activity Value [uM]",
+        "Activity Name",
+        "Assay Name",
+        "Assay Type",
+        "PubMed ID",
+        "RNAi"
+      ]
+    },
+    "Row": [
+      {
+        "Cell": [
+          "588515",
+          "",
+          "17389545",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay for small molecule agonists of androgen receptor signaling",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "588516",
+          "",
+          "17389545",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "44.6684",
+          "Potency",
+          "qHTS assay for small molecule antagonists of androgen receptor signaling",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "624296",
+          "",
+          "17389545",
+          "2662",
+          "Inactive",
+          "NP_056979",
+          "51053",
+          "",
+          "Potency",
+          "A quantitative high throughput screen for small molecules that induce DNA re-replication in MCF 10a normal breast cells.",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "624296",
+          "",
+          "49665790",
+          "2662",
+          "Inconclusive",
+          "NP_056979",
+          "51053",
+          "14.581",
+          "Potency",
+          "A quantitative high throughput screen for small molecules that induce DNA re-replication in MCF 10a normal breast cells.",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743035",
+          "",
+          "144204686",
+          "2662",
+          "Active",
+          "AAI32976",
+          "367",
+          "23.9145",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743035",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "54.7327",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743035",
+          "",
+          "144210916",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "61.6448",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743036",
+          "",
+          "144204686",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743036",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "48.7806",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743036",
+          "",
+          "144210916",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743040",
+          "",
+          "144204686",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen  receptor (AR) signaling pathway using the MDA cell line",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743040",
+          "",
+          "144209162",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen  receptor (AR) signaling pathway using the MDA cell line",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743040",
+          "",
+          "144210916",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen  receptor (AR) signaling pathway using the MDA cell line",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743042",
+          "",
+          "144204686",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen  receptor (AR) signaling pathway using the MDA cell line",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743042",
+          "",
+          "144209162",
+          "2662",
+          "Active",
+          "AAI32976",
+          "367",
+          "60.882",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen  receptor (AR) signaling pathway using the MDA cell line",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743042",
+          "",
+          "144210916",
+          "2662",
+          "Active",
+          "AAI32976",
+          "367",
+          "68.5896",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen  receptor (AR) signaling pathway using the MDA cell line",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743053",
+          "",
+          "144204686",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743053",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743053",
+          "",
+          "144210916",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743054",
+          "",
+          "144204686",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743054",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "60.882",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743054",
+          "",
+          "144210916",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "68.5896",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743063",
+          "",
+          "144204686",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "23.0141",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743063",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "15.1326",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "743063",
+          "",
+          "144210916",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "16.0903",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259243",
+          "",
+          "144209162",
+          "2662",
+          "Active",
+          "AAI32976",
+          "367",
+          "54.2611",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line in the presence of 0.5 nM R1881",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259243",
+          "",
+          "144210916",
+          "2662",
+          "Active",
+          "AAI32976",
+          "367",
+          "68.5896",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line in the presence of 0.5 nM R1881",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259243",
+          "",
+          "170464693",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "33.4915",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line in the presence of 0.5 nM R1881",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259247",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "58.5898",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line in the presence of 0.5 nM R1881: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259247",
+          "",
+          "144210916",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "68.5896",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line in the presence of 0.5 nM R1881: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259247",
+          "",
+          "170464693",
+          "2662",
+          "Inconclusive",
+          "AAI32976",
+          "367",
+          "33.4915",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the androgen receptor (AR) signaling pathway using the MDA cell line in the presence of 0.5 nM R1881: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259381",
+          "",
+          "144209162",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway in the presence of an antagonist",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259381",
+          "",
+          "144210916",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway in the presence of an antagonist",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259381",
+          "",
+          "170464693",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway in the presence of an antagonist",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259387",
+          "",
+          "144209162",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway in the presence of an antagonist: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259387",
+          "",
+          "144210916",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway in the presence of an antagonist: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1259387",
+          "",
+          "170464693",
+          "2662",
+          "Inactive",
+          "AAI32976",
+          "367",
+          "",
+          "",
+          "qHTS assay to identify small molecule agonists of the androgen receptor (AR) signaling pathway in the presence of an antagonist: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1346784",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "68.3107",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the progesterone receptor (PR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1346784",
+          "",
+          "144210916",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "68.5896",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the progesterone receptor (PR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1346784",
+          "",
+          "170464693",
+          "2662",
+          "Inactive",
+          "ABB72139",
+          "5241",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule agonists of the progesterone receptor (PR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1346795",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "68.3107",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the progesterone receptor (PR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1346795",
+          "",
+          "144210916",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "68.5896",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the progesterone receptor (PR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1346795",
+          "",
+          "170464693",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "",
+          "Potency",
+          "qHTS assay to identify small molecule antagonists of the progesterone receptor (PR) signaling pathway",
+          "Confirmatory",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1347031",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "",
+          "",
+          "Progesterone receptor (PR) small molecule antagonists, qHTS assay: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1347031",
+          "",
+          "144210916",
+          "2662",
+          "Active",
+          "ABB72139",
+          "5241",
+          "",
+          "",
+          "Progesterone receptor (PR) small molecule antagonists, qHTS assay: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1347031",
+          "",
+          "170464693",
+          "2662",
+          "Active",
+          "ABB72139",
+          "5241",
+          "",
+          "",
+          "Progesterone receptor (PR) small molecule antagonists, qHTS assay: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1347036",
+          "",
+          "144209162",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "68.3107",
+          "Potency",
+          "Progesterone receptor (PR) small molecule agonists, qHTS assay: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1347036",
+          "",
+          "144210916",
+          "2662",
+          "Inconclusive",
+          "ABB72139",
+          "5241",
+          "68.5896",
+          "Potency",
+          "Progesterone receptor (PR) small molecule agonists, qHTS assay: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1347036",
+          "",
+          "170464693",
+          "2662",
+          "Inactive",
+          "ABB72139",
+          "5241",
+          "",
+          "Potency",
+          "Progesterone receptor (PR) small molecule agonists, qHTS assay: Summary",
+          "Summary",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "1961819",
+          "",
+          "103181002",
+          "2662",
+          "Unspecified",
+          "P06401",
+          "5241",
+          "30",
+          "AC50",
+          "Binding affinity towards human PGR in an in vitro cell free assay measured by fluorescence polarization method in vitro cell free assay",
+          "Confirmatory",
+          "37468498",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2282973",
+          "",
+          "528266085",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "11.1",
+          "AC50",
+          "ATG_AR_TRANS: Attagene TRANS-FACTORIAL HepG2 Assay for human Androgen Receptor (AR)",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283353",
+          "",
+          "528266080",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "33.7063",
+          "AC50",
+          "OT_AR_ARSRC1_0960: Odyssey Thera (OT) 16-hour HEK293T Protein-Complementation Assay for Androgen Receptor/SRC-1 Co-activator",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283353",
+          "",
+          "528266080",
+          "2662",
+          "Active",
+          "",
+          "6714",
+          "33.7063",
+          "AC50",
+          "OT_AR_ARSRC1_0960: Odyssey Thera (OT) 16-hour HEK293T Protein-Complementation Assay for Androgen Receptor/SRC-1 Co-activator",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283354",
+          "",
+          "528266080",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "72.585",
+          "AC50",
+          "OT_AR_ARSRC1_0480: Odyssey Thera (OT) 8-hour HEK293T Protein-Complementation Assay for Androgen Receptor/SRC-1 Co-activator",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283354",
+          "",
+          "528266080",
+          "2662",
+          "Active",
+          "",
+          "6714",
+          "72.585",
+          "AC50",
+          "OT_AR_ARSRC1_0480: Odyssey Thera (OT) 8-hour HEK293T Protein-Complementation Assay for Androgen Receptor/SRC-1 Co-activator",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283379",
+          "",
+          "528266080",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "21.9145",
+          "AC50",
+          "OT_AR_ARELUC_AG_1440: Odyssey Thera (OT) 24-hour CHO-K1 Luciferase Assay for Agonist Androgen Response Element (ARE)",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283390",
+          "",
+          "528266087",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "61.9847",
+          "AC50",
+          "TOX21_AR_BLA_Agonist_ratio: Tox21 HEK293T Androgen Receptor (AR) Agonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283390",
+          "",
+          "528266088",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "65.9",
+          "AC50",
+          "TOX21_AR_BLA_Agonist_ratio: Tox21 HEK293T Androgen Receptor (AR) Agonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283390",
+          "",
+          "528266090",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "34.0118",
+          "AC50",
+          "TOX21_AR_BLA_Agonist_ratio: Tox21 HEK293T Androgen Receptor (AR) Agonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283391",
+          "",
+          "528266087",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "78.7998",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Antagonist_10nM_R1881: Tox21 MDa-kb2 Androgen Receptor (AR) Antagonism (10nM R1881) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283391",
+          "",
+          "528266088",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "69.4853",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Antagonist_10nM_R1881: Tox21 MDa-kb2 Androgen Receptor (AR) Antagonism (10nM R1881) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283391",
+          "",
+          "528266090",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "38.25",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Antagonist_10nM_R1881: Tox21 MDa-kb2 Androgen Receptor (AR) Antagonism (10nM R1881) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283393",
+          "",
+          "528266087",
+          "2662",
+          "Inconclusive",
+          "",
+          "367",
+          "72.8306",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Agonist: Tox21 MDa-kb2 Androgen Receptor (AR) Agonism Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283393",
+          "",
+          "528266088",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "63.3507",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Agonist: Tox21 MDa-kb2 Androgen Receptor (AR) Agonism Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283393",
+          "",
+          "528266090",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "22.5799",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Agonist: Tox21 MDa-kb2 Androgen Receptor (AR) Agonism Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283395",
+          "",
+          "528266087",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "13.4103",
+          "AC50",
+          "TOX21_AR_BLA_Antagonist_ratio: Tox21 HEK293T Androgen Receptor (AR) Antagonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283395",
+          "",
+          "528266088",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "14.5262",
+          "AC50",
+          "TOX21_AR_BLA_Antagonist_ratio: Tox21 HEK293T Androgen Receptor (AR) Antagonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283395",
+          "",
+          "528266090",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "24.9992",
+          "AC50",
+          "TOX21_AR_BLA_Antagonist_ratio: Tox21 HEK293T Androgen Receptor (AR) Antagonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283747",
+          "",
+          "528266087",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "62.323",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Antagonist_0.5nM_R1881: Tox21 MDa-kb2 Androgen Receptor (AR) Antagonism (0.5nM R1881) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283747",
+          "",
+          "528266088",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "69.3754",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Antagonist_0.5nM_R1881: Tox21 MDa-kb2 Androgen Receptor (AR) Antagonism (0.5nM R1881) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283747",
+          "",
+          "528266089",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "0.000143155",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Antagonist_0.5nM_R1881: Tox21 MDa-kb2 Androgen Receptor (AR) Antagonism (0.5nM R1881) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283761",
+          "",
+          "528266087",
+          "2662",
+          "Inconclusive",
+          "",
+          "367",
+          "72.2584",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Agonist_3uM_Nilutamide: Tox21 MDa-kb2 Androgen Receptor (AR) Agonism (3uM Nilutamide) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283761",
+          "",
+          "528266088",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "45.7175",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Agonist_3uM_Nilutamide: Tox21 MDa-kb2 Androgen Receptor (AR) Agonism (3uM Nilutamide) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283761",
+          "",
+          "528266089",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "1.21908",
+          "AC50",
+          "TOX21_AR_LUC_MDAKB2_Agonist_3uM_Nilutamide: Tox21 MDa-kb2 Androgen Receptor (AR) Agonism (3uM Nilutamide) Luciferase Assay",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283783",
+          "",
+          "528266066",
+          "2662",
+          "Inconclusive",
+          "",
+          "367",
+          "0.000611761",
+          "AC50",
+          "ACEA_AR_agonist_80hr: ACEA Biosciences xCELLigence Real-Time Cell Analysis on Androgen Receptor Agonism for Proliferation",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283787",
+          "",
+          "528266066",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "12.6795",
+          "AC50",
+          "ACEA_AR_antagonist_80hr: ACEA Biosciences xCELLigence Real-Time Cell Analysis on Androgen Receptor Antagonism for Proliferation",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283910",
+          "",
+          "528266087",
+          "2662",
+          "Active",
+          "",
+          "5241",
+          "15.9853",
+          "AC50",
+          "TOX21_PR_BLA_Antagonist_ratio: Tox21 HEK293 Progesterone Receptor (PR) Antagonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283910",
+          "",
+          "528266088",
+          "2662",
+          "Active",
+          "",
+          "5241",
+          "20.6134",
+          "AC50",
+          "TOX21_PR_BLA_Antagonist_ratio: Tox21 HEK293 Progesterone Receptor (PR) Antagonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283910",
+          "",
+          "528266089",
+          "2662",
+          "Active",
+          "",
+          "5241",
+          "23.0415",
+          "AC50",
+          "TOX21_PR_BLA_Antagonist_ratio: Tox21 HEK293 Progesterone Receptor (PR) Antagonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283928",
+          "",
+          "528266087",
+          "2662",
+          "Active",
+          "",
+          "5241",
+          "71.9197",
+          "AC50",
+          "TOX21_PR_BLA_Agonist_ratio: Tox21 HEK293 Progesterone Receptor (PR) Agonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283928",
+          "",
+          "528266088",
+          "2662",
+          "Active",
+          "",
+          "5241",
+          "80.8129",
+          "AC50",
+          "TOX21_PR_BLA_Agonist_ratio: Tox21 HEK293 Progesterone Receptor (PR) Agonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283928",
+          "",
+          "528266089",
+          "2662",
+          "Inactive",
+          "",
+          "5241",
+          "6.39953",
+          "AC50",
+          "TOX21_PR_BLA_Agonist_ratio: Tox21 HEK293 Progesterone Receptor (PR) Agonism Beta-lactamase Assay, Ratio",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283997",
+          "",
+          "528266094",
+          "2662",
+          "Active",
+          "",
+          "367",
+          "26.6217",
+          "AC50",
+          "UPITT_HCI_U2OS_AR_TIF2_Nucleoli_Antagonist: University of Pittsburgh U2OS Androgen Receptor-Transcriptional Intermediary Factor 2 (AR-TIF2) Antagonism High Content Imaging Assay for Nucleoli Translocation",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283998",
+          "",
+          "528266094",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "19.8273",
+          "AC50",
+          "UPITT_HCI_U2OS_AR_TIF2_Nucleoli_Agonist: University of Pittsburgh U2OS Androgen Receptor-Transcriptional Intermediary Factor 2 (AR-TIF2) Agonism High Content Imaging Assay for Nucleoli Translocation",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2283999",
+          "",
+          "528266094",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "81.3021",
+          "AC50",
+          "UPITT_HCI_U2OS_AR_TIF2_Nucleoli_Cytoplasm_Ratio_Antagonist: University of Pittsburgh U2OS Androgen Receptor-Transcriptional Intermediary Factor 2 (AR-TIF2) Antagonism High Content Imaging Assay for Ratio of Nucleoli Translocation and Cytoplasm",
+          "Other",
+          "",
+          ""
+        ]
+      },
+      {
+        "Cell": [
+          "2284000",
+          "",
+          "528266094",
+          "2662",
+          "Inactive",
+          "",
+          "367",
+          "50",
+          "AC50",
+          "UPITT_HCI_U2OS_AR_TIF2_Nucleoli_Cytoplasm_Ratio_Agonist: University of Pittsburgh U2OS Androgen Receptor-Transcriptional Intermediary Factor 2 (AR-TIF2) Agonism High Content Imaging Assay for Ratio of Nucleoli Translocation and Cytoplasm",
+          "Other",
+          "",
+          ""
+        ]
+      }
+    ]
+  }
+}

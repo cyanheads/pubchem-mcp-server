@@ -18,6 +18,8 @@ const mockClient = {
   searchByStructure: vi.fn(),
   getProperties: vi.fn(),
   getSmilesFingerprint: vi.fn(),
+  getLiveStatus: vi.fn(),
+  getPreferredCids: vi.fn(),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -26,6 +28,11 @@ vi.mock('@/services/pubchem/pubchem-client.js', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // PubChem's answer for compounds that are all live (#105): each CID live, none replaced.
+  mockClient.getLiveStatus.mockImplementation(
+    async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
+  );
+  mockClient.getPreferredCids.mockResolvedValue(new Map());
 });
 
 describe('searchCompounds handler', () => {
@@ -43,8 +50,8 @@ describe('searchCompounds handler', () => {
     expect(enrichment.searchType).toBe('identifier');
     expect(enrichment.totalFound).toBe(2);
     expect(result.results).toHaveLength(2);
-    expect(result.results[0]!).toEqual({ cid: 2244, identifier: 'aspirin' });
-    expect(result.results[1]!).toEqual({ cid: 3672, identifier: 'ibuprofen' });
+    expect(result.results[0]!).toEqual({ cid: 2244, identifier: 'aspirin', live: true });
+    expect(result.results[1]!).toEqual({ cid: 3672, identifier: 'ibuprofen', live: true });
   });
 
   it('resolves identifiers by SMILES', async () => {
@@ -99,7 +106,9 @@ describe('searchCompounds handler', () => {
       'BSYNRYMUTXBXSQ-UHFFFAOYSA-N',
       expect.any(AbortSignal),
     );
-    expect(result.results).toEqual([{ cid: 2244, identifier: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N' }]);
+    expect(result.results).toEqual([
+      { cid: 2244, identifier: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N', live: true },
+    ]);
     expect(result.unresolvedIdentifiers).toEqual(['ZZZZZZZZZZZZZZ-UHFFFAOYSA-N']);
     expect(getEnrichment(ctx).notice).toContain('ZZZZZZZZZZZZZZ-UHFFFAOYSA-N');
     expect(text).toContain('BSYNRYMUTXBXSQ-UHFFFAOYSA-N');
@@ -515,7 +524,9 @@ describe('searchCompounds content[] reads caller and upstream values back (#88)'
         identifierType: 'name',
         identifiers: [v],
       });
-      expect((result.structuredContent as Content).results).toEqual([{ cid: 2244, identifier: v }]);
+      expect((result.structuredContent as Content).results).toEqual([
+        { cid: 2244, identifier: v, live: true },
+      ]);
       return formatBlock(result);
     }, value);
   });
@@ -535,7 +546,12 @@ describe('searchCompounds content[] reads caller and upstream values back (#88)'
           properties: ['Title', 'MolecularWeight'],
         });
         expect((result.structuredContent as Content).results).toEqual([
-          { cid: 2244, identifier: v, properties: { Title: v, MolecularWeight: 180.16 } },
+          {
+            cid: 2244,
+            identifier: v,
+            live: true,
+            properties: { Title: v, MolecularWeight: 180.16 },
+          },
         ]);
         return formatBlock(result);
       }, value);
@@ -575,7 +591,7 @@ describe('searchCompounds content[] reads caller and upstream values back (#88)'
     });
 
     expect((result.structuredContent as Content).results).toEqual([
-      { cid: 2244, identifier: 'aspirin', properties },
+      { cid: 2244, identifier: 'aspirin', live: true, properties },
     ]);
     expect(readCommonMark(formatBlock(result))).toContain(
       '⟨strong⟩Properties:⟨/strong⟩\n[k](https://x.test): ⟨code_inline:v⟩\n_x_: 2',

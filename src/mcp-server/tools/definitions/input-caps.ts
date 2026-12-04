@@ -79,22 +79,22 @@ export function capPageSize(
 }
 
 /**
- * `z.preprocess` reader for a `cids` list. A lone CID becomes a one-element list, and every
- * element gets the same read: an integer stays as sent, and a string becomes the integer it
- * spells only when its trimmed text is that integer's decimal form (`String(Number(t)) === t`,
- * the grammar of the framework's string-to-number repair), so `" 2519 "` reads as `2519` while
- * `"1.0"`, `"01"`, `"-0"`, and `""` do not. Anything else passes through unchanged for the
- * field's own schema to reject as before. Reading elements here keeps `["2519"]` from depending
- * on an argument repair below the transform.
+ * `z.preprocess` reader for a list of integer IDs (`cids`, `aid`). A lone ID becomes a
+ * one-element list, and every element gets the same read: an integer stays as sent, and a string
+ * becomes the integer it spells only when its trimmed text is that integer's decimal form
+ * (`String(Number(t)) === t`, the grammar of the framework's string-to-number repair), so
+ * `" 2519 "` reads as `2519` while `"1.0"`, `"01"`, `"-0"`, and `""` do not. Anything else passes
+ * through unchanged for the field's own schema to reject as before. Reading elements here keeps
+ * `["2519"]` from depending on an argument repair below the transform.
  */
-export function readCids(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(readCid);
-  const cid = readCid(value);
-  return Number.isInteger(cid) ? [cid] : value;
+export function readIdList(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(readId);
+  const id = readId(value);
+  return Number.isInteger(id) ? [id] : value;
 }
 
-/** One CID as {@link readCids} reads it. */
-function readCid(value: unknown): unknown {
+/** One ID as {@link readIdList} reads it. */
+function readId(value: unknown): unknown {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
   const number = Number(trimmed);

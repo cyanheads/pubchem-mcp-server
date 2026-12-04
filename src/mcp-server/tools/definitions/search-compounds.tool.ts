@@ -8,6 +8,12 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import {
+  readCompoundStatus,
+  type StatusRead,
+  statusLabel,
+  statusNotices,
+} from '@/services/pubchem/compound-status.js';
 import { fingerprintSimilarity, isFingerprint2D } from '@/services/pubchem/fingerprint.js';
 import { getPubChemClient, type PubChemClient } from '@/services/pubchem/pubchem-client.js';
 import {
@@ -17,6 +23,7 @@ import {
   MAX_CID,
   MAX_INT32,
 } from '@/services/pubchem/types.js';
+import { unlessFailed } from '@/services/pubchem/unless-failed.js';
 import { normalizeInchiKey } from './identifier-case.js';
 import {
   type CappedInput,
@@ -86,6 +93,10 @@ const NARROWING: Record<
  * {@link LISTKEY_SIZE_CAP}. */
 const MASS_NARROWING = `narrow the mass window (raise massMin or lower massMax) to one with fewer than ${LISTKEY_SIZE_CAP} matches`;
 
+/** Closes both empty-window notices: an empty window can mean the wrong mass type. */
+const MASS_TYPE_CHECK =
+  'check massType: exact_mass differs from monoisotopic_mass for compounds rich in Cl or Br and for molecules of about 90 or more carbons, and molecular_weight is the isotope-averaged weight.';
+
 /** How identifier-mode notices and errors name each identifierType, and what to check when
  * PubChem rejects one as unreadable. SMILES and InChI are the forms seen to draw that
  * rejection: a structure PubChem cannot standardize, or for InChI a string whose case changed. */
@@ -116,6 +127,69 @@ const IDENTIFIER_FORMS: Record<
 /** Caller identifiers as a notice or error message lists them, each cut. */
 const echoList = (identifiers: readonly string[]): string => identifiers.map(clipEcho).join(', ');
 
+/** The notice of a search that matched no compound. */
+const noMatchNotice = (searchType: z.infer<typeof searchTypeEnum>): string =>
+  `No compounds matched the ${searchType} search. Try a different identifier, broaden the formula, lower the similarity threshold, or verify the SMILES/CID.`;
+
+/**
+ * The notice of a structure search on a query CID that found nothing (#105). PubChem keeps the
+ * record of a CID it marks non-live, and a search on one can find nothing, so the notice says
+ * when the query CID is non-live and names the CID PubChem prefers in its place. Without one, a
+ * similarity search is the route left: a non-live CID's recorded structure can be a form no live
+ * compound shares, so a substructure search on its own SMILES (CID 10's) finds nothing either,
+ * while a similarity search on the CID still finds analogs. A live query CID, and one PubChem
+ * has no record of, keep the plain no-match notice.
+ */
+function emptyCidQueryNotice(
+  searchType: Exclude<BoundedSearchType, 'formula'>,
+  cid: number,
+  read: StatusRead,
+): string {
+  const status = read.statuses.get(cid);
+  if (!status) {
+    return read.statusUnread.includes(cid)
+      ? `${noMatchNotice(searchType)} PubChem did not return whether query CID ${cid} is live; retry the call to read it.`
+      : noMatchNotice(searchType);
+  }
+  if (status.live) return noMatchNotice(searchType);
+  const nonLive = `Query CID ${cid} is non-live (no live substance links to it any more), and the ${searchType} search found no compounds for it.`;
+  if (status.preferredCid !== undefined) {
+    return `${nonLive} PubChem's preferred record for it is CID ${status.preferredCid}: search with query "${status.preferredCid}".`;
+  }
+  const preferred = read.preferredUnread.includes(cid)
+    ? 'PubChem did not return the CID it prefers in its place; retry the call to read it.'
+    : 'PubChem names no other CID in its place.';
+  return searchType === 'similarity'
+    ? `${nonLive} ${preferred}`
+    : `${nonLive} ${preferred} A similarity search on it may still find the live compounds closest to it.`;
+}
+
+/**
+ * The query CID's status as {@link emptyCidQueryNotice} may state it. The sids lookup answers a
+ * CID PubChem has no record of as it answers a non-live one (404 "No SIDs found"), and a search
+ * reaches the empty path without the query CID confirmed: PubChem rejects a search on such a CID
+ * outright, but one it defers to a ListKey comes back empty. So a non-live read is checked
+ * against the CID's record — a property row holding only the CID is no record, and the status is
+ * dropped; a check PubChem fails leaves the status unread.
+ */
+async function confirmQueryCidRecord(
+  client: PubChemClient,
+  cid: number,
+  read: StatusRead,
+  signal: AbortSignal,
+): Promise<StatusRead> {
+  if (read.statuses.get(cid)?.live !== false) return read;
+  const rows = await unlessFailed(
+    client.getProperties([cid], ['MolecularFormula'], signal, { sideLookup: true }),
+  );
+  if (rows?.some((row) => row.CID === cid && Object.keys(row).some((k) => k !== 'CID'))) {
+    return read;
+  }
+  const statuses = new Map(read.statuses);
+  statuses.delete(cid);
+  return { statuses, preferredUnread: [], statusUnread: rows === undefined ? [cid] : [] };
+}
+
 /** A similarity search's query, as the structure branch validated it. */
 type SimilarityQuery = { query: string; queryType: z.infer<typeof queryTypeEnum> };
 
@@ -135,17 +209,6 @@ interface PageDetail {
   properties?: Map<number, Record<string, unknown>>;
   similarity?: Map<number, number>;
   unscored?: (typeof UNSCORED)[keyof typeof UNSCORED];
-}
-
-/** A best-effort lookup's value, or undefined when PubChem failed it. The caller's cancellation,
- * and any failure that is not PubChem's, still end the call. */
-async function unlessFailed<T>(lookup: Promise<T>): Promise<T | undefined> {
-  try {
-    return await lookup;
-  } catch (error) {
-    if (error instanceof McpError && error.code !== JsonRpcErrorCode.RequestCancelled) return;
-    throw error;
-  }
 }
 
 /**
@@ -223,6 +286,18 @@ const resultEntrySchema = z
   .object({
     cid: z.number().describe('PubChem Compound ID.'),
     identifier: z.string().optional().describe('Echoed input identifier (identifier mode only).'),
+    live: z
+      .boolean()
+      .optional()
+      .describe(
+        'Identifier mode only: false when PubChem marks the CID non-live — no live substance links to it any more, though its record remains, and a name, SMILES, InChI, or InChIKey lookup can still return it — and true otherwise. A non-live CID is often superseded: preferredCid names the CID PubChem prefers in its place. Absent when PubChem did not return the status (the notice names those CIDs).',
+      ),
+    preferredCid: z
+      .number()
+      .optional()
+      .describe(
+        'Identifier mode, non-live CIDs only: the CID PubChem prefers in place of this one, its current record for the compound. Absent when PubChem names no other CID, or did not return it (the notice says so).',
+      ),
     similarity: z
       .number()
       .optional()
@@ -305,7 +380,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       .max(MAX_INT32)
       .optional()
       .describe(
-        `Required for assay search. PubChem Assay ID (AID) whose compounds to list, from 1 to ${MAX_INT32}, e.g. 1000. Find AIDs for a biological target with pubchem_search_assays.`,
+        `Required for assay search. PubChem Assay ID (AID) whose compounds to list, from 1 to ${MAX_INT32}, e.g. 1000. Find AIDs for a biological target with pubchem_search_assays. For one listed compound's outcome and activity values in this assay, call pubchem_get_bioactivity with its cid and aid: [this AID].`,
       ),
     activeOnly: z
       .boolean()
@@ -331,7 +406,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       .min(0)
       .optional()
       .describe(
-        `Required for mass search. Upper bound of the mass window, inclusive, in daltons (g/mol for molecular_weight); equal to massMin for one exact value. E.g. 180.064. PubChem counts at most ${LISTKEY_SIZE_CAP} matches in a window and can time out on one hundreds of Da wide; narrow the window if either happens.`,
+        `Required for mass search. Upper bound of the mass window, inclusive, in daltons (g/mol for molecular_weight). E.g. 180.064. Search a measured mass with a window around it at the measurement's tolerance: PubChem compares the window with the value it stores for each compound, so a massMax equal to massMin matches only compounds whose stored value equals it to every stored decimal. PubChem counts at most ${LISTKEY_SIZE_CAP} matches in a window and can time out on one hundreds of Da wide; narrow the window if either happens.`,
       ),
     offset: z
       .number()
@@ -426,7 +501,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       .string()
       .optional()
       .describe(
-        'Recovery guidance when no compounds matched (for an assay search, when the assay recorded none of the requested kind; for a mass search, naming the mass type and window), when the offset runs past the matches observed, when identifiers had no match or could not be interpreted, when identifiers collided on one CID, when further pages remain, when a bounded search reached the offset ceiling, when a mass search reached the most matches PubChem counts, or when a similarity page carries no scores, saying why. Absent when this page is complete, every identifier resolved to its own CID, and a similarity page carries its scores.',
+        'Recovery guidance when no compounds matched (for an assay search, when the assay recorded none of the requested kind; for a mass search, naming the mass type and window; for a substructure, superstructure, or similarity search on a query CID, saying when PubChem marks that CID non-live and naming the CID it prefers in its place), when the offset runs past the matches observed, when identifiers had no match or could not be interpreted, when identifiers collided on one CID, when PubChem did not return the live status or preferred CID of an identifier-mode row, when further pages remain, when a bounded search reached the offset ceiling, when a mass search reached the most matches PubChem counts, or when a similarity page carries no scores, saying why. Absent when this page is complete, every identifier resolved to its own CID with its status read, and a similarity page carries its scores.',
       ),
   },
   enrichmentTrailer: {
@@ -492,7 +567,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'mass search with massMin greater than massMax',
       recovery:
-        'Pass massMin no greater than massMax, swapping the two if they were given in reverse; an equal pair matches one exact value.',
+        'Pass massMin no greater than massMax, swapping the two if they were given in reverse. For a measured mass, set them a tolerance apart around it: an equal pair matches only a stored value equal to it to every decimal.',
     },
     {
       reason: 'mass_search_timeout',
@@ -739,6 +814,18 @@ export const searchCompounds = tool('pubchem_search_compounds', {
         if (input.searchType === 'similarity') {
           similarityQuery = { query: input.query, queryType: input.queryType };
         }
+        // A search on a CID PubChem marks non-live can find nothing (#105): only then, read the
+        // query CID's status so the notice can say so.
+        if (input.queryType === 'cid' && allCids.length === 0) {
+          const queryCid = Number(input.query);
+          const read = await confirmQueryCidRecord(
+            client,
+            queryCid,
+            await readCompoundStatus(client, [queryCid], ctx.signal),
+            ctx.signal,
+          );
+          noticeParts.push(emptyCidQueryNotice(input.searchType, queryCid, read));
+        }
         break;
       }
       case 'assay': {
@@ -753,7 +840,34 @@ export const searchCompounds = tool('pubchem_search_compounds', {
           ctx.signal,
         );
         if (!page) {
-          throw ctx.fail('aid_not_found', `PubChem has no live assay with AID ${input.aid}.`);
+          // PUG REST answers a revoked AID as it answers one never issued; PUG View still lists a
+          // revoked record's status and title. One side lookup, on this path only.
+          const record = await unlessFailed(client.getAssayStatus(input.aid, ctx.signal));
+          if (record) {
+            const { status, name } = record;
+            throw ctx.fail(
+              'aid_not_found',
+              name === undefined
+                ? `PubChem has no live assay with AID ${input.aid} (record status "${status}"). PubChem keeps no name for the record.`
+                : `PubChem has no live assay with AID ${input.aid} (record status "${status}", record name "${name}").`,
+              {
+                status,
+                ...(name !== undefined && { name }),
+                recovery: {
+                  hint:
+                    name === undefined
+                      ? 'The record names no target to search for; find assays for a biological target with pubchem_search_assays, then list their compounds here.'
+                      : "If the record name points to a biological target, search pubchem_search_assays for that target by gene symbol or protein name, then list a live assay's compounds here.",
+                },
+              },
+            );
+          }
+          throw ctx.fail(
+            'aid_not_found',
+            record === null
+              ? `PubChem has no live assay with AID ${input.aid}.`
+              : `PubChem has no live assay with AID ${input.aid}. Its record status could not be read, so the AID may be revoked rather than never issued.`,
+          );
         }
         allCids = page.cids;
         list = {
@@ -803,7 +917,9 @@ export const searchCompounds = tool('pubchem_search_compounds', {
         list = { page, narrowing: MASS_NARROWING };
         if (page.total === 0) {
           noticeParts.push(
-            `No compounds have ${massType} from ${massMin} to ${massMax}. Widen the window (lower massMin or raise massMax), or check massType: exact_mass differs from monoisotopic_mass for compounds rich in Cl or Br and for molecules of about 90 or more carbons, and molecular_weight is the isotope-averaged weight.`,
+            massMin === massMax
+              ? `No compounds have ${massType} of exactly ${massMin}. PubChem matches a zero-width window only against the ${massType} it stores for each compound, to every stored decimal, so a measured mass needs a window around it at the measurement's tolerance (lower massMin and raise massMax). Or ${MASS_TYPE_CHECK}`
+              : `No compounds have ${massType} from ${massMin} to ${massMax}. Widen the window (lower massMin or raise massMax), or ${MASS_TYPE_CHECK}`,
           );
         }
         break;
@@ -842,15 +958,26 @@ export const searchCompounds = tool('pubchem_search_compounds', {
     const listEnded = cappedList !== undefined && nextOffset >= observedTotal;
     const orNarrow = cappedList?.narrowing ? `, or ${cappedList.narrowing}` : '';
 
-    // Read before the notices below, which say why a similarity page carries no scores.
-    const page = await readPage(
-      client,
-      pagedCids,
-      input.properties ? dedupeProperties(input.properties) : [],
-      similarityQuery,
-      ctx.signal,
-    );
+    // Read before the notices below, which say why a similarity page carries no scores and whose
+    // status went unread. An identifier lookup can return a CID PubChem marks non-live, so an
+    // identifier page's status is read beside it (#105); both settle before either failure ends
+    // the call, so neither is left running.
+    const [pageOutcome, statusOutcome] = await Promise.allSettled([
+      readPage(
+        client,
+        pagedCids,
+        input.properties ? dedupeProperties(input.properties) : [],
+        similarityQuery,
+        ctx.signal,
+      ),
+      searchType === 'identifier' ? readCompoundStatus(client, pagedCids, ctx.signal) : undefined,
+    ]);
+    if (pageOutcome.status === 'rejected') throw pageOutcome.reason;
+    if (statusOutcome.status === 'rejected') throw statusOutcome.reason;
+    const page = pageOutcome.value;
+    const statusRead = statusOutcome.value;
     if (page.unscored) noticeParts.push(page.unscored);
+    if (statusRead) noticeParts.push(...statusNotices(statusRead));
 
     ctx.log.info('Search completed', {
       searchType: input.searchType,
@@ -873,11 +1000,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       // An empty page is either "nothing matched" or "the offset ran past the matches" —
       // say which, and name the bound the caller can page back inside.
       if (observedTotal === 0) {
-        if (noticeParts.length === 0) {
-          noticeParts.push(
-            `No compounds matched the ${input.searchType} search. Try a different identifier, broaden the formula, lower the similarity threshold, or verify the SMILES/CID.`,
-          );
-        }
+        if (noticeParts.length === 0) noticeParts.push(noMatchNotice(input.searchType));
       } else if (totalIsExact) {
         noticeParts.push(
           `offset ${input.offset} is past the ${observedTotal} match(es) found. Pass an offset below ${observedTotal}.`,
@@ -923,7 +1046,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
     }
 
     const results = pagedCids.map((cid) => {
-      const result: z.infer<typeof resultEntrySchema> = { cid };
+      const result: z.infer<typeof resultEntrySchema> = { cid, ...statusRead?.statuses.get(cid) };
 
       const identifier = identifierMap.get(cid);
       if (identifier) result.identifier = identifier;
@@ -946,18 +1069,21 @@ export const searchCompounds = tool('pubchem_search_compounds', {
 
     // Identifier echoes and string property values are code literals (#88); one holding a line
     // break is a fenced block on lines of its own, so each label opens an unindented line — an
-    // indented line after a block would read as code. A similarity score precedes the echo, so
-    // a fenced echo still ends its line.
-    const score = (r: (typeof result.results)[number]) =>
-      r.similarity === undefined ? '' : ` (similarity ${r.similarity})`;
+    // indented line after a block would read as code. A row's similarity score and live status
+    // precede the echo, so a fenced echo still ends its line.
+    const marks = (r: (typeof result.results)[number]) => {
+      const score = r.similarity === undefined ? '' : ` (similarity ${r.similarity})`;
+      const state = r.live === undefined ? '' : ` (${statusLabel(r.live, r.preferredCid)})`;
+      return `${score}${state}`;
+    };
     if (result.results.length === 0) {
       lines.push('No results.');
     } else if (result.results.some((r) => r.properties)) {
       for (const r of result.results) {
         lines.push(
           r.identifier === undefined
-            ? `**CID ${r.cid}**${score(r)}`
-            : `**CID ${r.cid}**${score(r)} — ${literalData(r.identifier)}`,
+            ? `**CID ${r.cid}**${marks(r)}`
+            : `**CID ${r.cid}**${marks(r)} — ${literalData(r.identifier)}`,
         );
         if (r.properties) {
           lines.push('**Properties:**');
@@ -970,8 +1096,8 @@ export const searchCompounds = tool('pubchem_search_compounds', {
     } else {
       const items = result.results.map((r) =>
         r.identifier === undefined
-          ? `${r.cid}${score(r)}`
-          : `${r.cid}${score(r)} (${literalData(r.identifier)})`,
+          ? `${r.cid}${marks(r)}`
+          : `${r.cid}${marks(r)} (${literalData(r.identifier)})`,
       );
       lines.push(`CIDs: ${items.join(', ')}`);
     }

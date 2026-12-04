@@ -14,6 +14,14 @@ import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds
 import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { readBlockquotes } from '../../../helpers/commonmark.js';
 import { fingerprintsByCid, readJsonFixture } from '../../../helpers/fixtures.js';
+import {
+  answerStatus,
+  isStatusLookup,
+  type Statuses,
+  statusFetch,
+  statusLookupCids,
+  statusRequests,
+} from '../../../helpers/pubchem-status.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -184,7 +192,14 @@ describe('pubchem_search_compounds identifier mode reads query as identifiers[0]
       { Fault: { Code: 'PUGREST.NotFound', Message: 'No CID found' } },
       { status: 404 },
     );
-  const requested = () => fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
+  // The identifier lookups each test scripts; the page's status lookup (#105) reads every CID live.
+  const requested = () =>
+    fetchMock.mock.calls
+      .filter(([input, init]) => !isStatusLookup(input, init))
+      .map(([input]) => new URL(String(input)).pathname);
+  beforeEach(() => {
+    fetchMock.mockImplementation(statusFetch());
+  });
   type Content = {
     results: Array<{ cid: number; identifier?: string }>;
     unresolvedIdentifiers?: string[];
@@ -356,6 +371,246 @@ describe('pubchem_search_compounds identifier mode reads query as identifiers[0]
   });
 });
 
+describe('pubchem_search_compounds a structure search on a non-live query CID (#105)', () => {
+  // PubChem answers a substructure search on non-live CID 10 with 404 "Search returned no hits"
+  // (2026-12-03).
+  const noHits = () => fault(404, 'PUGREST.NotFound', 'Search returned no hits');
+  const busy = () => fault(503, 'PUGREST.ServerBusy', 'Server busy');
+  const noMatch = (mode: string) =>
+    `No compounds matched the ${mode} search. Try a different identifier, broaden the formula, lower the similarity threshold, or verify the SMILES/CID.`;
+  const nonLive = (cid: number, mode: string) =>
+    `Query CID ${cid} is non-live (no live substance links to it any more), and the ${mode} search found no compounds for it.`;
+  const bySimilarity = 'A similarity search on it may still find the live compounds closest to it.';
+  const lookups = (kind: 'sids' | 'preferred') => statusRequests(fetchMock.mock.calls, kind);
+  const noticeOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    (result.structuredContent as { notice?: string }).notice;
+
+  /** Answers every PubChem search with `search`, each status lookup as PubChem does for
+   * `statuses`, a status lookup of `failing` with a 503, and a property request with a row per
+   * CID — holding only the CID for one in `noRecord`, as PubChem answers a CID it has no record
+   * of. */
+  function route(
+    search: () => Response,
+    statuses: Statuses = {},
+    failing?: 'sids' | 'preferred',
+    noRecord: readonly number[] = [],
+  ): void {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (failing && statusLookupCids(input, init, failing)) return busy();
+      const status = answerStatus(input, init, statuses);
+      if (status) return status;
+      const url = new URL(String(input));
+      const properties = propertyRequest(url, init);
+      if (properties) {
+        return Response.json({
+          PropertyTable: {
+            Properties: properties.cids.map((CID) =>
+              noRecord.includes(CID) ? { CID } : { CID, MolecularFormula: 'C1' },
+            ),
+          },
+        });
+      }
+      if (url.pathname.startsWith('/rest/pug/compound/fast')) return search();
+      throw new Error('unmocked fetch');
+    });
+  }
+
+  it('reads a query CID PubChem has no record of as no match, never as non-live', async () => {
+    // PubChem answers a search on such a CID with a fault outright, but one it defers to a
+    // ListKey comes back empty. Its sids lookup then draws the non-live 404, and its preferred
+    // CID is itself (CID 999999999, 2026-12-04); its property row holds only the CID.
+    route(noHits, { nonLive: [999999999] }, undefined, [999999999]);
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'substructure',
+      query: '999999999',
+      queryType: 'cid',
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(noticeOf(result)).toBe(noMatch('substructure'));
+    expect(readBlockquotes(textOf(result)).at(-1)).toBe(noMatch('substructure'));
+  });
+
+  it('says the status went unread when the record check on a non-live read fails', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const status = answerStatus(input, init, { nonLive: [10] });
+      if (status) return status;
+      const url = new URL(String(input));
+      if (propertyRequest(url, init)) return busy();
+      if (url.pathname.startsWith('/rest/pug/compound/fast')) return noHits();
+      throw new Error('unmocked fetch');
+    });
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'substructure',
+      query: '10',
+      queryType: 'cid',
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(noticeOf(result)).toBe(
+      `${noMatch('substructure')} PubChem did not return whether query CID 10 is live; retry the call to read it.`,
+    );
+  });
+
+  it.each(['substructure', 'superstructure', 'similarity'] as const)(
+    'a %s search on non-live CID 10 that finds nothing names the CID PubChem prefers',
+    async (searchType) => {
+      route(noHits, { nonLive: [10], preferred: { 10: 135402006 } });
+
+      const result = await runToolContract(searchCompounds, {
+        searchType,
+        query: '10',
+        queryType: 'cid',
+      });
+
+      expect(result.isError).toBeFalsy();
+      const notice = `${nonLive(10, searchType)} PubChem's preferred record for it is CID 135402006: search with query "135402006".`;
+      expect(result.structuredContent).toEqual({
+        results: [],
+        searchType,
+        totalFound: 0,
+        offset: 0,
+        notice,
+      });
+      expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+      expect(lookups('sids')).toEqual([[10]]);
+      expect(lookups('preferred')).toEqual([[10]]);
+    },
+  );
+
+  it('points a substructure search on a non-live CID PubChem names no replacement for at a similarity search', async () => {
+    route(noHits, { nonLive: [130000000] });
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'substructure',
+      query: '130000000',
+      queryType: 'cid',
+    });
+
+    const notice = `${nonLive(130000000, 'substructure')} PubChem names no other CID in its place. ${bySimilarity}`;
+    expect(noticeOf(result)).toBe(notice);
+    expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+  });
+
+  it('suggests no similarity search to a similarity search that found nothing', async () => {
+    route(noHits, { nonLive: [130000000] });
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'similarity',
+      query: '130000000',
+      queryType: 'cid',
+    });
+
+    expect(noticeOf(result)).toBe(
+      `${nonLive(130000000, 'similarity')} PubChem names no other CID in its place.`,
+    );
+  });
+
+  it('says the preferred CID went unread, and still points at a similarity search, when that lookup fails', async () => {
+    route(noHits, { nonLive: [10], preferred: { 10: 135402006 } }, 'preferred');
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'substructure',
+      query: '10',
+      queryType: 'cid',
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(noticeOf(result)).toBe(
+      `${nonLive(10, 'substructure')} PubChem did not return the CID it prefers in its place; retry the call to read it. ${bySimilarity}`,
+    );
+    expect(lookups('preferred')).toHaveLength(1);
+  });
+
+  it('keeps the no-match notice and says the status went unread when the sids lookup fails', async () => {
+    route(noHits, { nonLive: [10] }, 'sids');
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'substructure',
+      query: '10',
+      queryType: 'cid',
+    });
+
+    expect(result.isError).toBeFalsy();
+    const notice = `${noMatch('substructure')} PubChem did not return whether query CID 10 is live; retry the call to read it.`;
+    expect(noticeOf(result)).toBe(notice);
+    expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+    expect(lookups('sids')).toHaveLength(1);
+    expect(lookups('preferred')).toEqual([]);
+  });
+
+  it('keeps the no-match notice unchanged for a live query CID, after one sids lookup', async () => {
+    route(noHits);
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'substructure',
+      query: '2244',
+      queryType: 'cid',
+    });
+
+    expect(noticeOf(result)).toBe(noMatch('substructure'));
+    expect(lookups('sids')).toEqual([[2244]]);
+    expect(lookups('preferred')).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a CID query that finds compounds',
+      { searchType: 'substructure', query: '2244', queryType: 'cid' },
+      () => cidList([2244, 1]),
+    ],
+    [
+      'a SMILES query that finds nothing',
+      { searchType: 'substructure', query: 'CC(=O)O', queryType: 'smiles' },
+      noHits,
+    ],
+    ['a formula search', { searchType: 'formula', formula: 'C9H8O4' }, () => cidList([2244])],
+  ] as const)('makes no status lookup for %s', async (_label, input, search) => {
+    route(search, { nonLive: [2244] });
+
+    const result = await runToolContract(searchCompounds, input as SearchInput);
+
+    expect(result.isError).toBeFalsy();
+    expect(fetchMock.mock.calls.filter(([url, init]) => isStatusLookup(url, init))).toEqual([]);
+    expect(
+      (result.structuredContent as { results: Array<Record<string, unknown>> }).results,
+    ).not.toContainEqual(expect.objectContaining({ live: expect.anything() }));
+  });
+
+  it('ends the call as RequestCancelled when the caller cancels during the query CID status read', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (statusLookupCids(input, init, 'sids')) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      return noHits();
+    });
+    const controller = new AbortController();
+    let settled = false;
+    const call = runToolContract(
+      searchCompounds,
+      { searchType: 'substructure', query: '10', queryType: 'cid' },
+      { context: { signal: controller.signal } },
+    );
+    void call.then(() => {
+      settled = true;
+    });
+    while (!settled && lookups('sids').length === 0) {
+      await new Promise((r) => setImmediate(r));
+    }
+    controller.abort('the caller went away');
+
+    const error = errorOf(await call);
+    expect(error.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    expect(error.message).toBe('PubChem request cancelled by the caller.');
+  });
+});
+
 describe('pubchem_search_compounds properties read PubChem’s current SMILES names (#92)', () => {
   const ISOMERIC = 'C[C@@H](C(=O)O)N';
   const CONNECTIVITY = 'CC(C(=O)O)N';
@@ -459,7 +714,9 @@ describe('pubchem_search_compounds properties read PubChem’s current SMILES na
 
 describe('pubchem_search_compounds cross-mode fields and padding (#45 regression)', () => {
   it("accepts an identifier search carrying other modes' empty fields", async () => {
-    fetchMock.mockResolvedValueOnce(cidList([2244]));
+    fetchMock.mockImplementation(
+      async (input, init) => answerStatus(input, init) ?? cidList([2244]),
+    );
 
     const result = await runToolContract(searchCompounds, {
       searchType: 'identifier',
@@ -473,9 +730,11 @@ describe('pubchem_search_compounds cross-mode fields and padding (#45 regression
     expect(result.structuredContent).toMatchObject({
       results: [{ cid: 2244, identifier: 'aspirin' }],
     });
-    expect(textOf(result)).toContain('2244 (`aspirin`)');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/compound/name/aspirin/cids/JSON');
+    expect(textOf(result)).toContain('2244 (live) (`aspirin`)');
+    // The one identifier lookup, beside the page's status lookup (#105).
+    const lookups = fetchMock.mock.calls.filter(([input, init]) => !isStatusLookup(input, init));
+    expect(lookups).toHaveLength(1);
+    expect(String(lookups[0]?.[0])).toContain('/compound/name/aspirin/cids/JSON');
   });
 
   it('accepts a formula search carrying identifier-mode fields', async () => {
@@ -685,16 +944,41 @@ describe('pubchem_search_compounds assay mode (#68)', () => {
     '2000-all': [501, 501, 502, 503, 504],
   };
 
+  /** PUG View's Status record for each AID it still holds a record of: AID 369 as live PubChem
+   * serves it, revoked, though PUG REST answers it "No live AIDs" like an AID never issued; AID 7
+   * the same record with no RecordTitle, a shape the client handles though none was seen live. */
+  const STATUS_369 = readJsonFixture<{ Record: Record<string, unknown> }>(
+    'pug-view-bioassay-status-369.json',
+  );
+  const { RecordTitle: _title, ...untitled } = STATUS_369.Record;
+  const STATUS_RECORDS = new Map<string, unknown>([
+    ['369', STATUS_369],
+    ['7', { Record: { ...untitled, RecordNumber: 7 } }],
+  ]);
+  const NO_LIVE_AIDS = new Set(['99999999', '369', '7']);
+
   /** Answers the two assay-listing requests the way PubChem does: the listkey request returns
    * the key and exact Size (envelope as captured live for AID 1000), the page request serves
-   * `listkey_count` CIDs from `listkey_start`, and a start at or past the end is HTTP 500. */
+   * `listkey_count` CIDs from `listkey_start`, and a start at or past the end is HTTP 500. An
+   * assay Status read answers from {@link STATUS_RECORDS}, else 404 as PUG View does for an AID
+   * it has no record of. */
   const pubchemAssayLists: typeof fetch = async (input) => {
     const url = new URL(String(input));
     if (url.hostname !== 'pubchem.ncbi.nlm.nih.gov') throw new Error('unmocked fetch');
+    const statusMatch = /^\/rest\/pug_view\/data\/bioassay\/(\d+)\/JSON$/.exec(url.pathname);
+    if (statusMatch && url.searchParams.get('heading') === 'Status') {
+      const record = STATUS_RECORDS.get(statusMatch[1] ?? '');
+      if (record) return Response.json(record);
+      return fault(
+        404,
+        'PUGVIEW.NotFound',
+        'Fail to get version.revision, make sure your AID is valid in PubChem',
+      );
+    }
     const listMatch = /^\/rest\/pug\/assay\/aid\/(\d+)\/cids\/JSON$/.exec(url.pathname);
     if (listMatch && url.searchParams.get('list_return') === 'listkey') {
       const aid = listMatch[1];
-      if (aid === '99999999') {
+      if (NO_LIVE_AIDS.has(aid ?? '')) {
         return fault(404, 'PUGREST.NotFound', 'No live AIDs in the supplied AID list');
       }
       const key = `${aid}-${url.searchParams.get('cids_type')}`;
@@ -738,6 +1022,8 @@ describe('pubchem_search_compounds assay mode (#68)', () => {
         return `page ${searchParams.get('listkey_start')}+${searchParams.get('listkey_count')}`;
       }
       if (pathname.includes('/assay/aid/')) return `listkey ${searchParams.get('cids_type')}`;
+      const status = /^\/rest\/pug_view\/data\/bioassay\/(\d+)\//.exec(pathname);
+      if (status) return `status ${status[1]}`;
       return 'properties';
     });
 
@@ -912,7 +1198,7 @@ describe('pubchem_search_compounds assay mode (#68)', () => {
     expect(content.notice).toBe('AID 435008 has no tested compounds recorded in PubChem.');
   });
 
-  it('a nonexistent AID fails as aid_not_found after the one listkey request', async () => {
+  it('a nonexistent AID fails as aid_not_found after the listkey request and one status read', async () => {
     fetchMock.mockImplementation(pubchemAssayLists);
 
     const result = await runToolContract(searchCompounds, { searchType: 'assay', aid: 99999999 });
@@ -922,7 +1208,158 @@ describe('pubchem_search_compounds assay mode (#68)', () => {
     expect(error.data?.reason).toBe('aid_not_found');
     expect(error.data?.recovery?.hint).toContain('pubchem_search_assays');
     expect(textOf(result)).toContain('AID 99999999');
-    expect(requestKinds()).toEqual(['listkey active']);
+    expect(requestKinds()).toEqual(['listkey active', 'status 99999999']);
+  });
+
+  it('a never-issued AID keeps its aid_not_found message and Check-the-AID hint, with no status', async () => {
+    fetchMock.mockImplementation(pubchemAssayLists);
+
+    const result = await runToolContract(searchCompounds, { searchType: 'assay', aid: 99999999 });
+
+    const error = errorOf(result) as ErrorEnvelope & {
+      data?: { recovery?: { hint?: string }; status?: string };
+    };
+    expect(error.message).toBe('PubChem has no live assay with AID 99999999.');
+    expect(error.data?.recovery?.hint).toBe(
+      'Check the AID with pubchem_get_summary (entityType "assay"), or find AIDs for a biological target with pubchem_search_assays.',
+    );
+    expect(error.data).not.toHaveProperty('status');
+  });
+
+  type StatusError = ErrorEnvelope & {
+    data?: { recovery?: { hint?: string }; status?: string; name?: string; retryable?: boolean };
+  };
+
+  it('a revoked AID fails as aid_not_found carrying its record status and name, with a search_assays hint for the target the name points to (#106)', async () => {
+    fetchMock.mockImplementation(pubchemAssayLists);
+
+    const result = await runToolContract(searchCompounds, { searchType: 'assay', aid: 369 });
+
+    const title = 'Literature data for small-molecule inhibitors of Avian Sarcoma Virus Src.';
+    const error = errorOf(result) as StatusError;
+    expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+    expect(error.data?.reason).toBe('aid_not_found');
+    expect(error.data?.status).toBe('Revoked');
+    expect(error.data?.name).toBe(title);
+    expect(error.message).toBe(
+      `PubChem has no live assay with AID 369 (record status "Revoked", record name "${title}").`,
+    );
+    expect(error.data?.recovery?.hint).toBe(
+      "If the record name points to a biological target, search pubchem_search_assays for that target by gene symbol or protein name, then list a live assay's compounds here.",
+    );
+    expect(error.data?.recovery?.hint).not.toContain('Check the AID');
+    expect(error.data?.recovery?.hint).not.toContain('same');
+    const text = textOf(result);
+    expect(text).toContain('record status "Revoked", record name "Literature data for');
+    expect(text).toContain(
+      'Recovery: If the record name points to a biological target, search pubchem_search_assays for that target',
+    );
+    expect(requestKinds()).toEqual(['listkey active', 'status 369']);
+  });
+
+  it('a revoked AID PubChem keeps no name for says so, with no name and no "same target" (#106)', async () => {
+    fetchMock.mockImplementation(pubchemAssayLists);
+
+    const result = await runToolContract(searchCompounds, { searchType: 'assay', aid: 7 });
+
+    const error = errorOf(result) as StatusError;
+    expect(error.data?.reason).toBe('aid_not_found');
+    expect(error.data?.status).toBe('Revoked');
+    expect(error.data).not.toHaveProperty('name');
+    expect(error.message).toBe(
+      'PubChem has no live assay with AID 7 (record status "Revoked"). PubChem keeps no name for the record.',
+    );
+    expect(error.data?.recovery?.hint).toBe(
+      'The record names no target to search for; find assays for a biological target with pubchem_search_assays, then list their compounds here.',
+    );
+    expect(error.data?.recovery?.hint).not.toContain('Check the AID');
+    expect(error.data?.recovery?.hint).not.toContain('same');
+    expect(textOf(result)).toContain('PubChem keeps no name for the record.');
+    expect(requestKinds()).toEqual(['listkey active', 'status 7']);
+  });
+
+  /** The assay lists as PubChem serves them, with the Status read answered by `status`. */
+  const withStatusRead =
+    (status: typeof fetch): typeof fetch =>
+    (input, init) =>
+      new URL(String(input)).pathname.startsWith('/rest/pug_view/')
+        ? status(input, init)
+        : pubchemAssayLists(input, init);
+
+  /** A fetch PubChem never answers: rejects with the signal's reason once it aborts. */
+  const hangUntilAborted: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+
+  const UNREADABLE =
+    'PubChem has no live assay with AID 369. Its record status could not be read, so the AID may be revoked rather than never issued.';
+  const CHECK_THE_AID =
+    'Check the AID with pubchem_get_summary (entityType "assay"), or find AIDs for a biological target with pubchem_search_assays.';
+
+  it('a status read answered 503 keeps aid_not_found, says the status could not be read, unretried (#106)', async () => {
+    fetchMock.mockImplementation(withStatusRead(async () => new Response('busy', { status: 503 })));
+
+    const result = await runToolContract(searchCompounds, { searchType: 'assay', aid: 369 });
+
+    const error = errorOf(result) as StatusError;
+    expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+    expect(error.data?.reason).toBe('aid_not_found');
+    expect(error.message).toBe(UNREADABLE);
+    expect(error.data).not.toHaveProperty('status');
+    expect(error.data?.recovery?.hint).toBe(CHECK_THE_AID);
+    expect(requestKinds()).toEqual(['listkey active', 'status 369']);
+  });
+
+  it('a status read that never answers ends at its 8 s cap, still as aid_not_found (#106)', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(withStatusRead(hangUntilAborted));
+      let settled = false;
+      const call = runToolContract(searchCompounds, { searchType: 'assay', aid: 369 });
+      void call.then(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(7_900);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(settled).toBe(true);
+
+      // The search's own answer, never the call's Timeout.
+      const error = errorOf(await call) as StatusError;
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.data?.reason).toBe('aid_not_found');
+      expect(error.message).toBe(UNREADABLE);
+      expect(error.data).not.toHaveProperty('status');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a caller cancelling during the status read ends the search as RequestCancelled (#106)', async () => {
+    fetchMock.mockImplementation(withStatusRead(hangUntilAborted));
+    const controller = new AbortController();
+    let settled = false;
+    const call = runToolContract(
+      searchCompounds,
+      { searchType: 'assay', aid: 369 },
+      { context: { signal: controller.signal } },
+    );
+    void call.then(() => {
+      settled = true;
+    });
+    // Abort once the status read is in flight (or once the call has already answered).
+    while (!settled && !requestKinds().includes('status 369')) {
+      await new Promise((r) => setImmediate(r));
+    }
+    controller.abort('the caller went away');
+
+    const error = errorOf(await call);
+    expect(error.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    // The client's own cancellation, rethrown — not aid_not_found folded into a cancel.
+    expect(error.message).toBe('PubChem request cancelled by the caller.');
   });
 
   it('rejects an assay search without aid as missing_aid before any PubChem request', async () => {
@@ -1572,6 +2009,40 @@ describe('pubchem_search_compounds mass mode (#98)', () => {
     expect(text).toContain(notice);
   });
 
+  it.each([
+    ['monoisotopic_mass', 180.0634],
+    ['exact_mass', 551.5039],
+    ['molecular_weight', 180.1],
+  ] as const)(
+    'answers a zero-width %s window that finds nothing with the stored-value notice',
+    async (massType, mass) => {
+      const result = await runToolContract(searchCompounds, {
+        searchType: 'mass',
+        massType,
+        massMin: mass,
+        massMax: mass,
+      });
+
+      const content = contentOf(result);
+      expect(content.results).toEqual([]);
+      expect(content.totalFound).toBe(0);
+      const notice = `No compounds have ${massType} of exactly ${mass}. PubChem matches a zero-width window only against the ${massType} it stores for each compound, to every stored decimal, so a measured mass needs a window around it at the measurement's tolerance (lower massMin and raise massMax). Or check massType: exact_mass differs from monoisotopic_mass for compounds rich in Cl or Br and for molecules of about 90 or more carbons, and molecular_weight is the isotope-averaged weight.`;
+      expect(content.notice).toBe(notice);
+      expect(requestKinds()).toEqual([`search ${massType} ${mass}-${mass}`]);
+      expect(textOf(result)).toContain(notice);
+    },
+  );
+
+  it('says nowhere that an equal massMin and massMax match one exact value', () => {
+    expect(searchCompounds.input.shape.massMax.description).not.toContain('one exact value');
+    expect(searchCompounds.input.shape.massMax.description).toContain(
+      'matches only compounds whose stored value equals it to every stored decimal',
+    );
+    const inverted = searchCompounds.errors?.find((e) => e.reason === 'inverted_mass_window');
+    expect(inverted?.recovery).not.toContain('one exact value');
+    expect(inverted?.recovery).toContain('a tolerance apart');
+  });
+
   it('answers an offset at the end of an exact list with the past-the-end notice and no page request', async () => {
     const content = contentOf(
       await runToolContract(searchCompounds, { ...glucoseWindow, offset: 1182 }),
@@ -2051,13 +2522,16 @@ describe('pubchem_search_compounds similarity scores (#97)', () => {
   });
 
   it('asks for no fingerprints when a similarity search finds nothing', async () => {
-    fetchMock.mockImplementation(async () => cidList([]));
+    fetchMock.mockImplementation(async (input, init) => answerStatus(input, init) ?? cidList([]));
 
     const content = contentOf(await runToolContract(searchCompounds, aspirinT75));
 
     expect(content.results).toEqual([]);
     expect(content.totalFound).toBe(0);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The search alone, beside the empty CID query's status lookup (#105).
+    expect(
+      fetchMock.mock.calls.filter(([input, init]) => !isStatusLookup(input, init)),
+    ).toHaveLength(1);
   });
 
   it('serves properties and scores from one property request, and keeps Fingerprint2D out of properties', async () => {

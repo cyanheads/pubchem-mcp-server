@@ -355,8 +355,8 @@ describe('PubChemClient.getAssaySummary multi-target assays (#73)', () => {
     ]);
   });
 
-  it('keeps rows of one target as one target — first outcome, values merged', async () => {
-    // Two substances tested against the same target: one target, as before.
+  it('keeps rows of one target as one target, values merged', async () => {
+    // Two substances tested against the same target: one target, Active as one of its rows is.
     fetchMock.mockResolvedValueOnce(
       targetTable([
         [924, 'Inactive', 'NP_000537', 7157, ''],
@@ -370,7 +370,7 @@ describe('PubChemClient.getAssaySummary multi-target assays (#73)', () => {
       {
         aid: 924,
         assayName: 'Assay 924',
-        outcome: 'Inactive',
+        outcome: 'Active',
         targetAccession: 'NP_000537',
         targetGeneId: 7157,
         activityValues: [{ name: 'IC50', value: 10, unit: 'uM' }],
@@ -510,6 +510,137 @@ describe('PubChemClient.getAssaySummary assay type and PubMed IDs (#79)', () => 
       'outcome',
       'targetAccession',
       'targetGeneId',
+    ]);
+  });
+});
+
+describe('PubChemClient.getAssaySummary settles each target over all its rows (#107)', () => {
+  const ic50 = (value: number, outcome?: string) => ({
+    name: 'IC50',
+    value,
+    unit: 'uM',
+    ...(outcome !== undefined && { outcome }),
+  });
+
+  it('reads a target Active when any of its rows is, whatever the first row says', async () => {
+    // Celecoxib's AID 1347031 (PGR): Inconclusive, Active, Active; AID 743042 (AR): Inactive
+    // with no value, then two Active rows with values.
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [1347031, 'Inconclusive', 'ABB72139', 5241, ''],
+        [1347031, 'Active', 'ABB72139', 5241, ''],
+        [1347031, 'Active', 'ABB72139', 5241, ''],
+        [743042, 'Inactive', 'AAI32976', 367, ''],
+        [743042, 'Active', 'AAI32976', 367, 60.882],
+        [743042, 'Active', 'AAI32976', 367, 68.5896],
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2662);
+
+    expect(rows.map((r) => [r.aid, r.outcome])).toEqual([
+      [1347031, 'Active'],
+      [743042, 'Active'],
+    ]);
+    expect(rows[1]!.activityValues).toEqual([ic50(60.882), ic50(68.5896)]);
+    for (const value of rows[1]!.activityValues) expect(value).not.toHaveProperty('outcome');
+  });
+
+  it("keeps a value from a row whose outcome differs from its target's, tagged with that outcome", async () => {
+    // Celecoxib's AID 2283747 (AR): two Active AC50 rows, then an Inactive one far lower.
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [2283747, 'Active', '', 367, 62.323],
+        [2283747, 'Active', '', 367, 69.3754],
+        [2283747, 'Inactive', '', 367, 0.000143155],
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2662);
+
+    expect(rows).toEqual([
+      {
+        aid: 2283747,
+        assayName: 'Assay 2283747',
+        outcome: 'Active',
+        targetGeneId: 367,
+        activityValues: [ic50(62.323), ic50(69.3754), ic50(0.000143155, 'Inactive')],
+      },
+    ]);
+  });
+
+  it.each<[string, string[], string]>([
+    ['Inactive, then Inconclusive (AID 624296)', ['Inactive', 'Inconclusive'], 'Inconclusive'],
+    ['Unspecified, then Inactive', ['Unspecified', 'Inactive'], 'Inactive'],
+    ['Inactive, then Probe', ['Inactive', 'Probe'], 'Probe'],
+    ['Probe, then Active', ['Probe', 'Active'], 'Active'],
+    ['Inconclusive, then Probe', ['Inconclusive', 'Probe'], 'Probe'],
+    ['an unknown outcome, then Unspecified', ['Pending', 'Unspecified'], 'Unspecified'],
+    ['a blank outcome, then an unknown one', ['', 'Pending'], 'Pending'],
+    ['two unknown outcomes: the first', ['Pending', 'Withdrawn'], 'Pending'],
+    ['two blank outcomes', ['', ''], ''],
+  ])('settles %s on %j', async (_label, outcomes, settled) => {
+    fetchMock.mockResolvedValueOnce(
+      targetTable(outcomes.map((outcome, i) => [9, outcome, 'P35354', 5743, i + 1])),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2244);
+
+    expect(rows[0]!.outcome).toBe(settled);
+    expect(rows[0]!.activityValues).toEqual(
+      outcomes.map((outcome, i) => ic50(i + 1, outcome === settled ? undefined : outcome)),
+    );
+  });
+
+  it('lists a value two rows share once, untagged when either row carries the target outcome (#6)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [10, 'Active', 'P35354', 5743, 5],
+        [10, 'Inactive', 'P35354', 5743, 5],
+        [10, 'Inactive', 'P35354', 5743, 7],
+        [10, 'Inconclusive', 'P35354', 5743, 7],
+        [10, 'Inactive', 'P35354', 5743, 7],
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2244);
+
+    // 7 comes only from non-Active rows: it carries the most decisive of their outcomes.
+    expect(rows[0]!.activityValues).toEqual([ic50(5), ic50(7, 'Inconclusive')]);
+  });
+
+  it('settles every target of a multi-target assay on its own rows, otherTargets included', async () => {
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [11, 'Inactive', 'P23219', 5742, 1],
+        [11, 'Active', 'P35354', 5743, 2],
+        [11, 'Active', 'P23219', 5742, ''],
+        [11, 'Inactive', 'P35354', 5743, 3],
+        [11, 'Unspecified', 'Q9Y6K9', '', 4],
+        [11, 'Inactive', 'Q9Y6K9', '', ''],
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2244);
+
+    expect(rows).toEqual([
+      {
+        aid: 11,
+        assayName: 'Assay 11',
+        outcome: 'Active',
+        targetAccession: 'P23219',
+        targetGeneId: 5742,
+        activityValues: [ic50(1, 'Inactive')],
+        otherTargets: [
+          {
+            accession: 'P35354',
+            geneId: 5743,
+            outcome: 'Active',
+            activityValues: [ic50(2), ic50(3, 'Inactive')],
+          },
+          { accession: 'Q9Y6K9', outcome: 'Inactive', activityValues: [ic50(4, 'Unspecified')] },
+        ],
+      },
     ]);
   });
 });

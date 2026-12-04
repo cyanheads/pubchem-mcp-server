@@ -4,14 +4,24 @@
  */
 
 import { readFileSync } from 'node:fs';
+import {
+  JsonRpcErrorCode,
+  requestCancelled,
+  serviceUnavailable,
+} from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
+import type { AssayRecordStatus } from '@/services/pubchem/types.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
 import { expectReadBack, formatBlock, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
 
 const mockClient = {
   getEntitySummary: vi.fn(),
+  // PubChem's answer for an AID it never issued; vi.resetAllMocks() restores this default.
+  getAssayStatus: vi.fn(
+    async (_aid: number, _signal?: AbortSignal): Promise<AssayRecordStatus | null> => null,
+  ),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -734,4 +744,269 @@ describe('getSummary content[] reads caller and upstream values back (#88)', () 
     expect(readBlockquotes(text)).toEqual([description]);
     expect(readCommonMark(text)).toContain('⟨blockquote_close⟩\n\nSource Name: NCGC');
   });
+});
+
+describe('getSummary assay record status on the not-found path (#106)', () => {
+  const VERIFY =
+    'Verify the ID type matches entityType="assay" (assay: AID, gene: Gene ID, protein: UniProt accession, taxonomy: Tax ID).';
+  // AID 369's PUG View record title, live (2026-12-03): the one description PubChem keeps for it.
+  const TITLE_369 = 'Literature data for small-molecule inhibitors of Avian Sarcoma Virus Src.';
+  const REVOKED_369: AssayRecordStatus = { status: 'Revoked', name: TITLE_369 };
+  const SEARCH_BY_NAME =
+    'If the record name points to a biological target, search pubchem_search_assays for that target by gene symbol or protein name.';
+
+  type Row = {
+    identifier: string | number;
+    found: boolean;
+    invalid?: boolean;
+    status?: string;
+    data?: { name?: string };
+  };
+  type Content = { summaries: Row[]; foundCount: number; notice?: string };
+
+  const run = async (entityType: 'assay' | 'gene', identifiers: string[]) => {
+    const result = await runToolContract(getSummary, { entityType, identifiers });
+    expect(result.isError).toBeFalsy();
+    return { result, content: result.structuredContent as Content };
+  };
+
+  it('keeps the not-found row, line, and notice for an AID PubChem has no record of', async () => {
+    mockClient.getEntitySummary
+      .mockResolvedValueOnce({ AID: 1000, Name: 'Found assay' })
+      .mockResolvedValueOnce(null);
+
+    const { result, content } = await run('assay', ['1000', '2']);
+
+    expect(content.summaries[1]).toEqual({ identifier: 2, found: false });
+    expect(content.notice).toBe(`1 of 2 assay identifier(s) not found. ${VERIFY}`);
+    expect(
+      formatBlock(result).endsWith('  Name: Found assay\n\n**Identifier not found:** 2\n'),
+    ).toBe(true);
+  });
+
+  it('keeps the gene not-found notice as it reads', async () => {
+    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+
+    const { content } = await run('gene', ['99999999']);
+
+    expect(content.summaries).toEqual([{ identifier: 99999999, found: false }]);
+    expect(content.notice).toBe(
+      '1 of 1 gene identifier(s) not found. Verify the ID type matches entityType="gene" (assay: AID, gene: Gene ID, protein: UniProt accession, taxonomy: Tax ID).',
+    );
+  });
+
+  const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content.map((b) => (b as { text: string }).text).join('\n');
+
+  it('[369, 2] → row 369 carries "Revoked" and its record name; row 2 keeps the verify sentence alone (1 of 2)', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockImplementation(async (aid: number) =>
+      aid === 369 ? REVOKED_369 : null,
+    );
+
+    const { result, content } = await run('assay', ['369', '2']);
+
+    expect(content.summaries).toEqual([
+      { identifier: 369, found: false, status: 'Revoked', data: { name: TITLE_369 } },
+      { identifier: 2, found: false },
+    ]);
+    expect(content.foundCount).toBe(0);
+    expect(content.notice).toBe(
+      `PubChem has no live assay with AID 369 (record status "Revoked", record name "${TITLE_369}"). ${SEARCH_BY_NAME} 1 of 2 assay identifier(s) not found. ${VERIFY}`,
+    );
+    expect(content.notice).not.toContain('same target');
+    // content[]: the row shows its status and name; the trailer quotes the same notice.
+    expect(formatBlock(result)).toContain(
+      `**Identifier not found:** 369\n  Record status: Revoked\n  Name: ${TITLE_369}\n\n**Identifier not found:** 2\n`,
+    );
+    expect(readBlockquotes(textOf(result))).toEqual([content.notice]);
+    expect(mockClient.getAssayStatus.mock.calls).toEqual([
+      [369, expect.any(AbortSignal)],
+      [2, expect.any(AbortSignal)],
+    ]);
+  });
+
+  it('says PubChem keeps no name for a revoked record without one, and never "the same target"', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockResolvedValue({ status: 'Revoked' });
+
+    const { result, content } = await run('assay', ['369']);
+
+    expect(content.summaries).toStrictEqual([{ identifier: 369, found: false, status: 'Revoked' }]);
+    expect(content.notice).toBe(
+      'PubChem has no live assay with AID 369 (record status "Revoked"). PubChem keeps no name for the record of AID 369, so the response names no target to search for.',
+    );
+    expect(formatBlock(result)).toBe(
+      '## Assay Summaries\n\n**Identifier not found:** 369\n  Record status: Revoked\n',
+    );
+  });
+
+  it('joins an invalid piece, a named and an unnamed revoked AID, and a never-issued AID into one notice', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockImplementation(async (aid: number) =>
+      aid === 369 ? REVOKED_369 : aid === 352 ? { status: 'Revoked' } : null,
+    );
+
+    const { content } = await run('assay', ['AID9', '369', '2', '352']);
+
+    expect(content.summaries).toEqual([
+      { identifier: 'AID9', found: false, invalid: true },
+      { identifier: 369, found: false, status: 'Revoked', data: { name: TITLE_369 } },
+      { identifier: 2, found: false },
+      { identifier: 352, found: false, status: 'Revoked' },
+    ]);
+    expect(content.notice).toBe(
+      `Not looked up (1 invalid): "AID9" — each assay identifier must be a positive integer AID up to 2147483647. PubChem has no live assay with AID 369 (record status "Revoked", record name "${TITLE_369}"), AID 352 (record status "Revoked"). ${SEARCH_BY_NAME} PubChem keeps no name for the record of AID 352, so the response names no target to search for. 1 of 3 assay identifier(s) not found. ${VERIFY}`,
+    );
+  });
+
+  it('words the recovery for several named records and several unnamed ones', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockImplementation(async (aid: number) =>
+      aid === 369 || aid === 363
+        ? { status: 'Revoked', name: `Title ${aid}` }
+        : { status: 'Revoked' },
+    );
+
+    const { content } = await run('assay', ['369', '5', '363', '6']);
+
+    expect(content.notice).toBe(
+      'PubChem has no live assay with AID 369 (record status "Revoked", record name "Title 369"), AID 5 (record status "Revoked"), AID 363 (record status "Revoked", record name "Title 363"), AID 6 (record status "Revoked"). If a record name points to a biological target, search pubchem_search_assays for that target by gene symbol or protein name. PubChem keeps no name for the records of AID 5, AID 6, so the response names no target to search for.',
+    );
+  });
+
+  it('a failed status read leaves status absent and says it could not be read; the call succeeds', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockImplementation(async (aid: number) => {
+      if (aid === 369) return REVOKED_369;
+      throw serviceUnavailable('PubChem returned HTTP 503.');
+    });
+
+    const { result, content } = await run('assay', ['369', '5', '6']);
+
+    expect(content.summaries).toEqual([
+      { identifier: 369, found: false, status: 'Revoked', data: { name: TITLE_369 } },
+      { identifier: 5, found: false },
+      { identifier: 6, found: false },
+    ]);
+    expect(content.notice).toBe(
+      `PubChem has no live assay with AID 369 (record status "Revoked", record name "${TITLE_369}"). ${SEARCH_BY_NAME} 2 of 3 assay identifier(s) not found. ${VERIFY} PubChem's record status could not be read for AID 5, AID 6, so they may be revoked rather than never issued.`,
+    );
+    expect(formatBlock(result)).toContain(
+      '**Identifier not found:** 5\n\n**Identifier not found:** 6\n',
+    );
+  });
+
+  it('says "it" when one status could not be read', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockRejectedValue(serviceUnavailable('PubChem returned HTTP 503.'));
+
+    const { content } = await run('assay', ['5']);
+
+    expect(content.notice).toBe(
+      `1 of 1 assay identifier(s) not found. ${VERIFY} PubChem's record status could not be read for AID 5, so it may be revoked rather than never issued.`,
+    );
+  });
+
+  it('ends the call when the caller cancels during a status read', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockRejectedValue(
+      requestCancelled('PubChem request cancelled by the caller.'),
+    );
+
+    await expect(
+      getSummary.handler(
+        getSummary.input.parse({ entityType: 'assay', identifiers: ['369'] }),
+        createMockContext({ errors: getSummary.errors }),
+      ),
+    ).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+  });
+
+  it('reads no status for a found AID or an invalid piece', async () => {
+    mockClient.getEntitySummary.mockResolvedValueOnce({ AID: 1000, Name: 'Found assay' });
+
+    await run('assay', ['1000', 'AID9']);
+
+    expect(mockClient.getAssayStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['gene', 'protein', 'taxonomy'] as const)(
+    'reads no status for a %s identifier PubChem has no summary for',
+    async (entityType) => {
+      mockClient.getEntitySummary.mockResolvedValue(null);
+
+      const result = await runToolContract(getSummary, { entityType, identifiers: ['9999'] });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockClient.getAssayStatus).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reads at most one status per missing AID, for the 10 served pieces only', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    const identifiers = ['369', '369', ...Array.from({ length: 10 }, (_, i) => String(3000 + i))];
+
+    const { content } = await run('assay', identifiers);
+
+    expect(content.summaries).toHaveLength(10);
+    // 369 twice among the 10 served: one read for it, one for each of the other 8.
+    expect(mockClient.getAssayStatus.mock.calls.map(([aid]) => aid)).toEqual([
+      369,
+      ...Array.from({ length: 8 }, (_, i) => 3000 + i),
+    ]);
+  });
+
+  it('marks both rows of a repeated revoked AID', async () => {
+    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssayStatus.mockResolvedValue(REVOKED_369);
+
+    const { content } = await run('assay', ['369', '369']);
+
+    expect(content.summaries).toEqual([
+      { identifier: 369, found: false, status: 'Revoked', data: { name: TITLE_369 } },
+      { identifier: 369, found: false, status: 'Revoked', data: { name: TITLE_369 } },
+    ]);
+  });
+
+  it.each(READ_BACK_FUZZ)(
+    'reads a record status holding %s back as PubChem sent it',
+    async (_l, value) => {
+      mockClient.getEntitySummary.mockResolvedValue(null);
+      await expectReadBack(
+        async (v) => {
+          mockClient.getAssayStatus.mockResolvedValueOnce({ status: v });
+          const result = await runToolContract(getSummary, {
+            entityType: 'assay',
+            identifiers: ['369'],
+          });
+          expect((result.structuredContent as Content).summaries[0]!.status).toBe(v);
+          return formatBlock(result);
+        },
+        value,
+        { allowEscapedText: true },
+      );
+    },
+  );
+
+  it.each(READ_BACK_FUZZ)(
+    'reads a record name holding %s back as PubChem sent it',
+    async (_l, value) => {
+      mockClient.getEntitySummary.mockResolvedValue(null);
+      await expectReadBack(
+        async (v) => {
+          mockClient.getAssayStatus.mockResolvedValueOnce({ status: 'Revoked', name: v });
+          const result = await runToolContract(getSummary, {
+            entityType: 'assay',
+            identifiers: ['369'],
+          });
+          expect((result.structuredContent as Content).summaries[0]!.data).toStrictEqual({
+            name: v,
+          });
+          return formatBlock(result);
+        },
+        value,
+        { allowEscapedText: true },
+      );
+    },
+  );
 });

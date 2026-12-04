@@ -763,6 +763,35 @@ describe('PubChemClient.getInteractions — target from the assay summary (#78)'
     for (const e of entries)
       expect(Object.keys(e).sort()).toEqual(['kind', 'partner', 'source', 'text']);
   });
+
+  it('ranks targets by potency measurements only, naming a lower value outside them last (#103)', async () => {
+    route({
+      summary: () =>
+        jsonResponse(
+          assayTable([
+            [70, 'Active', '', 3, -0.5, ''],
+            [71, 'Active', '', 1, 0.018, 'Kinact'],
+            [72, 'Active', '', 2, 5, 'IC50'],
+            [72, 'Active', '', 2, 0.001, 'Cmax'],
+          ]),
+        ),
+      genes: notFound,
+    });
+
+    const { entries } = await new PubChemClient().getInteractions(1, ['target'], 10, 0);
+
+    expect(entries.map((e) => [e.partner, e.text])).toEqual([
+      ['GeneID:2', 'Active in 1 of 1 assay; most potent active: IC50 5 uM (AID 72)'],
+      [
+        'GeneID:1',
+        'Active in 1 of 1 assay; lowest active value outside the potency measurements: Kinact 0.018 uM (AID 71)',
+      ],
+      [
+        'GeneID:3',
+        'Active in 1 of 1 assay; lowest active value outside the potency measurements: -0.5 uM (AID 70)',
+      ],
+    ]);
+  });
 });
 
 describe('PubChemClient.getInteractions records whether a retry can clear a failed kind (#82)', () => {

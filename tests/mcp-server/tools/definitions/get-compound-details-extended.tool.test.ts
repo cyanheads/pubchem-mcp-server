@@ -14,6 +14,8 @@ const mockClient = {
   getDescription: vi.fn(),
   getSynonyms: vi.fn(),
   getClassification: vi.fn(),
+  getLiveStatus: vi.fn(),
+  getPreferredCids: vi.fn(),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -22,6 +24,11 @@ vi.mock('@/services/pubchem/pubchem-client.js', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // PubChem's answer for compounds that are all live (#105): each CID live, none replaced.
+  mockClient.getLiveStatus.mockImplementation(
+    async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
+  );
+  mockClient.getPreferredCids.mockResolvedValue(new Map());
 });
 
 describe('getCompoundDetails handler — PUG View cap', () => {
@@ -952,8 +959,10 @@ describe('getCompoundDetails content[] renders copy-back values as code literals
       expect(readSynonyms(text)).toEqual([read, 'aspirin']);
       // No escape inside a literal: the value's own text is in content[] as written.
       expect(text).toContain(read);
-      // The heading holds the CID alone; the name sits on its own line below it.
-      expect(readCommonMark(text)).toContain('⟨heading_open⟩\n\nCID 1 (found)\n\n⟨heading_close⟩');
+      // The heading holds the CID and its status alone; the name sits on its own line below it.
+      expect(readCommonMark(text)).toContain(
+        '⟨heading_open⟩\n\nCID 1 (found, live)\n\n⟨heading_close⟩',
+      );
     },
   );
 });

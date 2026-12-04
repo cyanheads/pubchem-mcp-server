@@ -11,7 +11,7 @@ import {
   type CappedInput,
   cappedInputsField,
   INPUT_CEILING,
-  readCids,
+  readIdList,
   renderCappedInputs,
   renderUnprocessed,
   splitBatch,
@@ -162,12 +162,15 @@ export const getCompoundSafety = tool('pubchem_get_compound_safety', {
   },
   input: z.object({
     cids: z
-      .preprocess(readCids, z.array(z.number().int().min(1).max(MAX_CID)).min(1).max(INPUT_CEILING))
+      .preprocess(
+        readIdList,
+        z.array(z.number().int().min(1).max(MAX_CID)).min(1).max(INPUT_CEILING),
+      )
       .describe(
         `PubChem Compound IDs to fetch safety data for. The per-call cap is ${CIDS_CAP}: the first ${CIDS_CAP} are looked up, and any past that (up to ${INPUT_CEILING} in all) are returned in unprocessed, in input order, and reported in cappedInputs. Resolve from names/SMILES with pubchem_search_compounds.`,
       ),
   }),
-  // The single-CID tools' key, and a lone CID (readCids), name the same one-compound batch.
+  // The single-CID tools' key, and a lone CID (readIdList), name the same one-compound batch.
   inputAliases: { cid: 'cids' },
   output: z.object({
     results: z

@@ -6,6 +6,11 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import {
+  readCompoundStatus,
+  statusLabel,
+  statusNotices,
+} from '@/services/pubchem/compound-status.js';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import type {
   CompoundClassification,
@@ -18,7 +23,7 @@ import {
   capPageSize,
   cappedInputsField,
   INPUT_CEILING,
-  readCids,
+  readIdList,
   renderCappedInputs,
   renderUnprocessed,
   splitBatch,
@@ -184,7 +189,10 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
   },
   input: z.object({
     cids: z
-      .preprocess(readCids, z.array(z.number().int().min(1).max(MAX_CID)).min(1).max(INPUT_CEILING))
+      .preprocess(
+        readIdList,
+        z.array(z.number().int().min(1).max(MAX_CID)).min(1).max(INPUT_CEILING),
+      )
       .describe(
         `PubChem Compound IDs to fetch. The per-call cap is ${CIDS_CAP}: the first ${CIDS_CAP} are fetched, and any past that (up to ${INPUT_CEILING} in all) are returned in unprocessed, in input order, and reported in cappedInputs. Resolve from names/SMILES with pubchem_search_compounds.`,
       ),
@@ -265,6 +273,18 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
               .boolean()
               .describe(
                 'False when the CID does not exist in PubChem (properties, description, etc. are empty).',
+              ),
+            live: z
+              .boolean()
+              .optional()
+              .describe(
+                'Found compounds only: false when PubChem marks the CID non-live — no live substance links to it any more, though its record and properties remain — and true otherwise. A non-live CID is often superseded: preferredCid names the CID PubChem prefers in its place. Absent when the CID was not found, or when PubChem did not return the status (the notice names those CIDs).',
+              ),
+            preferredCid: z
+              .number()
+              .optional()
+              .describe(
+                'Non-live compounds only: the CID PubChem prefers in place of this one, its current record for the compound. Absent when PubChem names no other CID, or did not return it (the notice says so).',
               ),
             properties: z
               .record(z.string(), z.unknown())
@@ -380,7 +400,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       .string()
       .optional()
       .describe(
-        'Recovery guidance covering the skipped CIDs, an offset that runs past every compound, and pages that remain. Absent when nothing was skipped or truncated.',
+        'Recovery guidance covering the skipped CIDs, an offset that runs past every compound, pages that remain, and a live status or preferred CID PubChem did not return. Absent when nothing was skipped, truncated, or left unread.',
       ),
     cappedInputs: cappedInputsField,
   },
@@ -421,8 +441,8 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
 
     /**
      * PubChem answers a CID it has no record for with HTTP 200 and a row holding only the CID —
-     * and answers a real compound that lacks every requested property the same way (CID
-     * 130000000 has no Title). Every compound has a formula, so MolecularFormula rides along
+     * and answers a compound record that lacks every requested property the same way (non-live
+     * CID 130000000 has no Title). Every compound has a formula, so MolecularFormula rides along
      * with each request as the discriminator, and is dropped from a record unless the caller
      * asked for it. A row holding only the CID is then a CID PubChem has no record for.
      */
@@ -443,6 +463,15 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
 
     // PUG View calls (per-CID, capped) — skip CIDs that aren't in PubChem
     const foundCids = cids.filter(isFound);
+
+    /**
+     * Whether each found CID is live, and the CID PubChem prefers in place of each non-live one
+     * (#105): best-effort side lookups, read before the fan-out below. The fan-out shares the
+     * client's rate limiter, and a synonym page for 100 CIDs would otherwise queue the
+     * preferred-CID lookup behind it past that lookup's own time limit.
+     */
+    const status = await readCompoundStatus(client, foundCids, ctx.signal);
+
     const viewCids = foundCids.slice(0, PUG_VIEW_CID_CAP);
     const skippedViewCids = foundCids.slice(PUG_VIEW_CID_CAP);
     const viewCapEngaged =
@@ -509,10 +538,13 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
         descriptionsTotal?: number;
         drugLikeness?: DrugLikenessAssessment;
         found: boolean;
+        live?: boolean;
+        preferredCid?: number;
         properties: Record<string, unknown>;
         synonyms?: string[];
         synonymsTotal?: number;
-      } = { cid, found, properties };
+        // A found CID's status, when PubChem returned it; a CID not found was never sent.
+      } = { cid, found, ...status.statuses.get(cid), properties };
 
       // Skip enrichment for CIDs not in PubChem — properties is already empty.
       if (!found) return compound;
@@ -537,7 +569,8 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       return compound;
     });
 
-    const notices: string[] = [];
+    // A status PubChem did not return leads the notice: it concerns which record each CID is.
+    const notices: string[] = statusNotices(status);
     // One depth-0 signal for "you are not seeing everything" — the per-compound totals and
     // the skipped-CID list say which part is missing.
     let truncated = false;
@@ -613,8 +646,11 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
         continue;
       }
 
-      // The heading holds the CID alone: a name can carry a line break, which ends a heading.
-      blocks.push(`## CID ${c.cid} (found)`);
+      // The heading holds the CID and its status alone: a name can carry a line break, which
+      // ends a heading. "found" alone means PubChem did not return the status (#105).
+      blocks.push(
+        `## CID ${c.cid} (found${c.live === undefined ? '' : `, ${statusLabel(c.live, c.preferredCid)}`})`,
+      );
 
       const p = c.properties;
       const lines: string[] = [];

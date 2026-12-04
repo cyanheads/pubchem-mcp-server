@@ -26,9 +26,11 @@ import {
   type TargetIdentifier,
   targetStatement,
 } from './target-rollup.js';
+import { TtlCache } from './ttl-cache.js';
 import type {
   ActivityValue,
   AidListResponse,
+  AssayRecordStatus,
   AssaySummary,
   AssaySummaryTableResponse,
   AssayTargetActivity,
@@ -54,6 +56,7 @@ import type {
   PugViewSection,
   SafetyLookup,
   SdqResponse,
+  SidListResponse,
   StoredCidListResponse,
   SynonymResponse,
   TargetGroup,
@@ -253,6 +256,15 @@ const ATTEMPT_TIMEOUT_MS = 30_000;
  * left. The lookup only labels the call's main answer, which may be ready long before it, so a
  * hung lookup holds the call this long at most, and is not retried. */
 const SIDE_LOOKUP_MS = 8_000;
+
+/** How long a compound status PubChem returned stays read (#105). A CID turns non-live only when
+ * its last live substance is withdrawn, so an hour-old answer is current, while a search and the
+ * details and resource reads that follow it in one session share one read rather than each
+ * spending a request of the rate limit. */
+const STATUS_TTL_MS = 60 * 60_000;
+
+/** Bound on the CIDs whose status the client keeps, per lookup, at about 100 bytes each. */
+const STATUS_CACHE_MAX = 10_000;
 
 /** Every non-2xx status. `fetchWithTimeout` logs a status it is not told to expect at `error`,
  * without the route; this client logs the request's final outcome itself, with the URL. */
@@ -962,6 +974,32 @@ function summaryLabel(
 const activityKey = (v: { name?: string; value: number; unit?: string }) =>
   `${v.name ?? ''}|${v.value}|${v.unit ?? ''}`;
 
+/** PubChem's activity outcomes, most decisive first. An outcome outside the list ranks after
+ * them, a blank one last. */
+const OUTCOME_PRECEDENCE = ['Active', 'Probe', 'Inconclusive', 'Inactive', 'Unspecified'];
+
+const outcomeRank = (outcome: string): number => {
+  const rank = OUTCOME_PRECEDENCE.indexOf(outcome);
+  if (rank >= 0) return rank;
+  return outcome.trim() ? OUTCOME_PRECEDENCE.length : OUTCOME_PRECEDENCE.length + 1;
+};
+
+/** The outcome a non-empty set of rows settles on: the most decisive of theirs, the first in
+ * table order among equals. Active when any row is Active, as PubChem's own list of a compound's
+ * active assays reads its rows. */
+const settleOutcome = (outcomes: readonly string[]): string =>
+  outcomes.reduce((settled, outcome) =>
+    outcomeRank(outcome) < outcomeRank(settled) ? outcome : settled,
+  );
+
+/** One target of an AID while the table is read: the record or `otherTargets` entry it fills,
+ * every row's outcome, and each distinct value with the outcomes of the rows that carry it. */
+interface TargetRows {
+  holder: { outcome: string; activityValues: ActivityValue[] };
+  outcomes: string[];
+  values: Map<string, { entry: ActivityValue; outcomes: string[] }>;
+}
+
 /**
  * Connected components of the accession ↔ Gene ID graph whose edges are the given pairs.
  * One protein's UniProt, RefSeq and GenBank accessions meet through its gene, and one
@@ -1008,6 +1046,11 @@ export class PubChemClient {
   private readonly viewBase = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view';
   private readonly sdqBase = 'https://pubchem.ncbi.nlm.nih.gov/sdq/sdqagent.cgi';
   private readonly rateLimiter = new RateLimiter(5);
+  /** Whether each CID is live, as {@link getLiveStatus} last read it. */
+  private readonly liveCache = new TtlCache<number, boolean>(STATUS_TTL_MS, STATUS_CACHE_MAX);
+  /** The CID PubChem answered for each CID, itself included, as {@link getPreferredCids} last
+   * read it. */
+  private readonly preferredCache = new TtlCache<number, number>(STATUS_TTL_MS, STATUS_CACHE_MAX);
 
   // ── Core HTTP ────────────────────────────────────────────────────
 
@@ -1385,6 +1428,137 @@ export class PubChemClient {
     };
   }
 
+  /** A best-effort side lookup ({@link SIDE_LOOKUP_MS}, no retry) of `operation` over a batch of
+   * CIDs: the CIDs in the path up to 50, POSTed in the body past that, as {@link getProperties}
+   * sends a long list. `query` follows the operation in either form. */
+  private cidBatchLookup(
+    cids: number[],
+    operation: string,
+    query: string,
+    signal: AbortSignal | undefined,
+  ): [string, FetchInit] {
+    if (cids.length <= 50) {
+      return [
+        `${this.pugBase}/compound/cid/${cids.join(',')}/${operation}/JSON${query}`,
+        { signal, sideLookup: true },
+      ];
+    }
+    return [
+      `${this.pugBase}/compound/cid/${operation}/JSON${query}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ cid: cids.join(',') }).toString(),
+        signal,
+        sideLookup: true,
+      },
+    ];
+  }
+
+  /** Whether each CID is live, from one side lookup over the batch (#105). PubChem marks a CID
+   * non-live once no live substance links to it any more, and lists it with no SID; a batch of
+   * only such CIDs draws a 404 "No SIDs found", so every CID in it reads as non-live. PubChem
+   * answers a CID it has no record of the same way, so callers send only CIDs it has a record
+   * of. A CID the answer leaves out gets no entry: its status is unknown. Throws when PubChem
+   * fails the lookup or answers without a SID list. The body lists every SID of every live CID,
+   * about 3 MB for 100 heavily deposited compounds, which PubChem sends compressed. A CID read
+   * in the last {@link STATUS_TTL_MS} is answered from that read, and only the rest are sent: no
+   * request when none are left. */
+  async getLiveStatus(cids: number[], signal?: AbortSignal): Promise<Map<number, boolean>> {
+    const status = new Map<number, boolean>();
+    const batch: number[] = [];
+    for (const cid of new Set(cids)) {
+      const live = this.liveCache.get(cid);
+      if (live === undefined) batch.push(cid);
+      else status.set(cid, live);
+    }
+    if (batch.length === 0) return status;
+    const [url, init] = this.cidBatchLookup(batch, 'sids', '', signal);
+    let rows: SidListResponse['InformationList']['Information'];
+    try {
+      rows = await this.fetchResponse(url, init, async (response) => {
+        const data = JSON.parse(await response.text()) as Partial<SidListResponse>;
+        const information: unknown = data.InformationList?.Information;
+        if (
+          !Array.isArray(information) ||
+          !information.every(
+            (row) =>
+              typeof row === 'object' &&
+              row !== null &&
+              typeof row.CID === 'number' &&
+              (row.SID === undefined || Array.isArray(row.SID)),
+          )
+        ) {
+          throw new Error('the response holds no SID list');
+        }
+        return information as SidListResponse['InformationList']['Information'];
+      });
+    } catch (error) {
+      if (!isNotFound(error) || !faultOf(error)?.includes('No SIDs found')) throw error;
+      rows = batch.map((CID) => ({ CID }));
+    }
+    const sent = new Set(batch);
+    for (const row of rows) {
+      if (!sent.has(row.CID)) continue;
+      const live = row.SID !== undefined && row.SID.length > 0;
+      this.liveCache.set(row.CID, live);
+      status.set(row.CID, live);
+    }
+    return status;
+  }
+
+  /** The CID PubChem prefers in place of each given CID, from one side lookup over the batch
+   * (#105): an entry for each CID PubChem answers with another CID. PubChem answers one CID per
+   * CID sent, in order and with repeats kept — a live CID, and a non-live one it names no
+   * replacement for, with itself — so an answer of any other length cannot be matched to the
+   * CIDs sent, and fails as unreadable. Throws when PubChem fails the lookup. A CID read in the
+   * last {@link STATUS_TTL_MS} is answered from that read, and only the rest are sent: no request
+   * when none are left. */
+  async getPreferredCids(cids: number[], signal?: AbortSignal): Promise<Map<number, number>> {
+    const answered = new Map<number, number>();
+    const batch: number[] = [];
+    for (const cid of new Set(cids)) {
+      const answer = this.preferredCache.get(cid);
+      if (answer === undefined) batch.push(cid);
+      else answered.set(cid, answer);
+    }
+    if (batch.length > 0) {
+      for (const [cid, answer] of await this.readPreferredCids(batch, signal)) {
+        this.preferredCache.set(cid, answer);
+        answered.set(cid, answer);
+      }
+    }
+    return new Map([...answered].filter(([cid, answer]) => answer !== cid));
+  }
+
+  /** The CID PubChem answers for each of `batch` (distinct CIDs), itself included, from one side
+   * lookup. */
+  private async readPreferredCids(
+    batch: number[],
+    signal: AbortSignal | undefined,
+  ): Promise<Map<number, number>> {
+    const [url, init] = this.cidBatchLookup(batch, 'cids', '?cids_type=preferred', signal);
+    const preferred = await this.fetchResponse(url, init, async (response) => {
+      const data = JSON.parse(await response.text()) as Partial<CidListResponse>;
+      const answer: unknown = data.IdentifierList?.CID;
+      if (
+        !Array.isArray(answer) ||
+        answer.length !== batch.length ||
+        !answer.every((cid) => Number.isInteger(cid) && cid > 0)
+      ) {
+        throw new Error('the response holds no preferred CID for each CID sent');
+      }
+      return answer as number[];
+    });
+    // The answer was checked to hold one CID per CID sent, so every CID finds its answer.
+    return new Map(
+      batch.flatMap((cid, i): Array<[number, number]> => {
+        const answer = preferred[i];
+        return answer === undefined ? [] : [[cid, answer]];
+      }),
+    );
+  }
+
   async getSynonyms(cid: number, signal?: AbortSignal): Promise<string[]> {
     try {
       const data = await this.fetchJson<SynonymResponse>(
@@ -1749,12 +1923,14 @@ export class PubChemClient {
     };
 
     // One record per AID. Its first target fills the record; each further target the AID's
-    // rows name joins otherTargets with its own outcome. Every activity value stays with the
-    // target its row names. The assay type and PubMed IDs describe the AID, so every row
-    // contributes to them whichever target it names.
+    // rows name joins otherTargets. A target's rows — one per substance tested and measurement —
+    // settle its outcome once all are read, and every activity value stays with the target its
+    // row names, tagged with its rows' outcome when that differs from the target's. The assay
+    // type and PubMed IDs describe the AID, so every row contributes to them whichever target
+    // it names.
     const byAid = new Map<
       number,
-      { row: BioactivityRow; valuesByTarget: Map<string, ActivityValue[]>; pmids: Set<number> }
+      { row: BioactivityRow; targets: Map<string, TargetRows>; pmids: Set<number> }
     >();
 
     for (const { Cell: cell } of rows) {
@@ -1775,7 +1951,8 @@ export class PubChemClient {
         };
         if (accession) row.targetAccession = accession;
         if (geneId) row.targetGeneId = geneId;
-        assay = { row, valuesByTarget: new Map([[key, row.activityValues]]), pmids: new Set() };
+        const first: TargetRows = { holder: row, outcomes: [], values: new Map() };
+        assay = { row, targets: new Map([[key, first]]), pmids: new Set() };
         byAid.set(aid, assay);
       }
       const assayType = assayTypeIdx >= 0 ? String(cell[assayTypeIdx] ?? '') : '';
@@ -1783,16 +1960,17 @@ export class PubChemClient {
       // A blank cell coerces to 0 and fails the positivity check with any other non-ID.
       const pmid = pmidIdx >= 0 ? Number(cell[pmidIdx] ?? '') : 0;
       if (Number.isSafeInteger(pmid) && pmid > 0) assay.pmids.add(pmid);
-      let values = assay.valuesByTarget.get(key);
-      if (!values) {
+      let target = assay.targets.get(key);
+      if (!target) {
         const other: AssayTargetActivity = { outcome, activityValues: [] };
         if (accession) other.accession = accession;
         if (geneId) other.geneId = geneId;
         assay.row.otherTargets ??= [];
         assay.row.otherTargets.push(other);
-        values = other.activityValues;
-        assay.valuesByTarget.set(key, values);
+        target = { holder: other, outcomes: [], values: new Map() };
+        assay.targets.set(key, target);
       }
+      target.outcomes.push(outcome);
 
       // Collect activity value if present — omit name/unit when genuinely unknown.
       // Empty cells in PubChem's table arrive as "" (not null); Number("") is 0, which
@@ -1811,13 +1989,20 @@ export class PubChemClient {
       if (actValueUnit) entry.unit = actValueUnit;
 
       const entryKey = activityKey(entry);
-      if (!values.some((v) => activityKey(v) === entryKey)) {
-        values.push(entry);
-      }
+      const seen = target.values.get(entryKey);
+      if (seen) seen.outcomes.push(outcome);
+      else target.values.set(entryKey, { entry, outcomes: [outcome] });
     }
 
-    // PMIDs highest first — a recency proxy, since PubMed assigns them roughly in time order.
-    const records = [...byAid.values()].map(({ row, pmids }) => {
+    const records = [...byAid.values()].map(({ row, targets, pmids }) => {
+      // A value two rows share is listed once, untagged when either row has the target's outcome.
+      for (const { holder, outcomes, values } of targets.values()) {
+        holder.outcome = settleOutcome(outcomes);
+        holder.activityValues = [...values.values()].map(({ entry, outcomes: carried }) =>
+          carried.includes(holder.outcome) ? entry : { ...entry, outcome: settleOutcome(carried) },
+        );
+      }
+      // PMIDs highest first — a recency proxy, since PubMed assigns them roughly in time order.
       if (pmids.size > 0) row.pmids = [...pmids].sort((a, b) => b - a);
       return row;
     });
@@ -1912,6 +2097,36 @@ export class PubChemClient {
       return { total: 0, cids: [], capped: false };
     }
     return this.readListKeyPage(data.IdentifierList, offset, count, signal);
+  }
+
+  /** The record status PubChem lists for an assay — "Live", "Revoked", or another such as on
+   * hold — as PubChem writes it, with the record's title, from one best-effort side lookup
+   * ({@link SIDE_LOOKUP_MS}, no retry) on PUG View. PUG REST answers a revoked AID as it answers
+   * one never issued, with 404 {@link NO_LIVE_AIDS_FAULT}; PUG View still holds the revoked
+   * record, its status, and its title — for a revoked assay, the one description left of it.
+   *
+   * Null when PubChem has no record of the AID: PUG View's 404 (a real AID it holds no section
+   * for answers 400). A 2xx with no status string fails as an unreadable body, like every other
+   * failure, so a caller can tell a status it could not read from an AID never issued. A missing
+   * or blank title leaves `name` absent. */
+  async getAssayStatus(aid: number, signal?: AbortSignal): Promise<AssayRecordStatus | null> {
+    try {
+      return await this.fetchResponse(
+        `${this.viewBase}/data/bioassay/${aid}/JSON?heading=Status`,
+        { signal, sideLookup: true },
+        async (response) => {
+          const data = JSON.parse(await response.text()) as Partial<PugViewResponse>;
+          const section = findSection(data.Record?.Section ?? [], 'Status');
+          const status = section && extractStrings(section).find((s) => s.trim().length > 0);
+          if (!status) throw new Error('the response holds no assay status');
+          const name = data.Record?.RecordTitle;
+          return typeof name === 'string' && name.trim().length > 0 ? { status, name } : { status };
+        },
+      );
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
   }
 
   /** One page of the compounds whose `massType` lies in the inclusive window `[min, max]`, from

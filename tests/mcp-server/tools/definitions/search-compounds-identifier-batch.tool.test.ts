@@ -13,6 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
+import {
+  answerStatus,
+  type Statuses,
+  statusLookupCids,
+  statusRequests,
+} from '../../../helpers/pubchem-status.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -44,23 +50,27 @@ function answer(upstream: Upstream): Response {
 }
 
 /** Routes each identifier lookup to its scripted answer: SMILES and InChI arrive in the POST
- * body, names in the URL path. `fixed` answers any other exact URL (a property hydration).
- * An unscripted request is a test bug, so it rejects. */
+ * body, names and InChIKeys in the URL path. A compound-status lookup (#105) is answered as
+ * PubChem answers it, every CID live unless `statuses` names it. `fixed` answers any other exact
+ * URL (a property hydration). An unscripted request is a test bug, so it rejects. */
 function routeIdentifiers(
   table: Record<string, Upstream>,
   fixed: Record<string, unknown> = {},
+  statuses: Statuses = {},
 ): void {
   fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
     if (url in fixed) return Response.json(fixed[url]);
+    const status = answerStatus(input, init, statuses);
+    if (status) return status;
     let identifier: string | null = null;
     if (url === `${PUG}/compound/smiles/cids/JSON`) {
       identifier = new URLSearchParams(String(init?.body)).get('smiles');
     } else if (url === `${PUG}/compound/inchi/cids/JSON`) {
       identifier = new URLSearchParams(String(init?.body)).get('inchi');
     } else {
-      const name = url.match(/\/compound\/name\/([^/]+)\/cids\/JSON$/)?.[1];
-      if (name) identifier = decodeURIComponent(name);
+      const named = url.match(/\/compound\/(?:name|inchikey)\/([^/]+)\/cids\/JSON$/)?.[1];
+      if (named) identifier = decodeURIComponent(named);
     }
     const upstream = identifier === null ? undefined : table[identifier];
     if (!upstream) throw new Error(`unrouted fetch: ${url}`);
@@ -173,7 +183,7 @@ describe('identifier batch — not-found inputs (#29 path through the real clien
       totalFound: 1,
     });
     const text = textOf(result);
-    expect(text).toContain('2244 (`aspirin`)');
+    expect(text).toContain('2244 (live) (`aspirin`)');
     expect(text).toContain('Unresolved identifiers (1): `notreal1zzz`');
     expect(text).toContain('1 of 2 identifier(s) did not resolve to a CID: notreal1zzz');
   });
@@ -198,7 +208,7 @@ describe('identifier batch — a SMILES PubChem cannot interpret (#55)', () => {
     expect(notice).toContain('SMILES syntax');
     expect(notice).not.toContain('did not resolve to a CID');
     const text = textOf(result);
-    expect(text).toContain('702 (`CCO`)');
+    expect(text).toContain('702 (live) (`CCO`)');
     expect(text).toContain('Unresolved identifiers (1): `not-a-smiles`');
     expect(text).toContain('could not interpret 1 of 2');
     expect(requestsFor('not-a-smiles')).toBe(1);
@@ -336,7 +346,7 @@ describe('identifier batch — mixed outcomes across pages (#29, #55, #56)', () 
     });
     expect(result.structuredContent).not.toHaveProperty('nextOffset');
     const text = textOf(result);
-    expect(text).toContain('**CID 6334** — `CCC`');
+    expect(text).toContain('**CID 6334** (live) — `CCC`');
     expect(text).toContain('MolecularWeight: `44.10`');
     expect(text).toContain('could not interpret 1 of 5');
   });
@@ -522,7 +532,7 @@ describe('identifier batch — full InChI strings (#80)', () => {
     });
     expect(result.structuredContent).not.toHaveProperty('unresolvedIdentifiers');
     expect(result.structuredContent).not.toHaveProperty('notice');
-    expect(textOf(result)).toContain(`CIDs: 2244 (\`${ASPIRIN}\`)`);
+    expect(textOf(result)).toContain(`CIDs: 2244 (live) (\`${ASPIRIN}\`)`);
     expect(inchiBodies()).toEqual([ASPIRIN]);
   });
 
@@ -610,5 +620,236 @@ describe('identifier batch — full InChI strings (#80)', () => {
     expect(text).toContain(`Unresolved identifiers (1): \`${ALKANE_C123}\``);
     expect(text).not.toMatch(/CIDs: [^\n]*\b0\b/);
     expect(inchiBodies()).toEqual([ASPIRIN, ALKANE_C123]);
+  });
+});
+
+describe('identifier batch — non-live CIDs carry live: false and their preferred CID (#105)', () => {
+  // PubChem's answers on 2026-12-03: this InChIKey resolves to two non-live CIDs ahead of the
+  // live one PubChem prefers for both; this SMILES resolves to one non-live CID it names no
+  // replacement for.
+  const INCHIKEY = 'AUFGTPPARQZWDO-UHFFFAOYSA-N';
+  const SMILES = 'COC1=CC(=C(C=C1)N)C(C=C)N';
+  const SUPERSEDED: Statuses = {
+    nonLive: [10, 5280330],
+    preferred: { 10: 135402006, 5280330: 135402006 },
+  };
+  const PREFERRED = "non-live; PubChem's preferred record is CID 135402006";
+
+  const inchikeyBatch = (extra: Record<string, unknown> = {}) => ({
+    searchType: 'identifier' as const,
+    identifierType: 'inchikey' as const,
+    identifiers: [INCHIKEY],
+    ...extra,
+  });
+
+  type Content = {
+    results: Array<Record<string, unknown>>;
+    notice?: string;
+  };
+
+  const lookups = (kind: 'sids' | 'preferred') => statusRequests(fetchMock.mock.calls, kind);
+
+  /** Answers every status lookup of `kind` with `respond`, routing the rest as before. */
+  function interceptStatus(
+    kind: 'sids' | 'preferred',
+    respond: (init?: RequestInit) => Promise<Response>,
+  ): void {
+    const routed = fetchMock.getMockImplementation();
+    if (!routed) throw new Error('route the identifiers first');
+    fetchMock.mockImplementation(async (input, init) =>
+      statusLookupCids(input, init, kind) ? respond(init) : routed(input, init),
+    );
+  }
+
+  const hangUntilAborted = (init?: RequestInit): Promise<Response> =>
+    new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    });
+
+  it('marks the two non-live CIDs with the CID PubChem prefers and the third live, order and total unchanged', async () => {
+    routeIdentifiers({ [INCHIKEY]: [10, 5280330, 135402006] }, {}, SUPERSEDED);
+
+    const result = await runToolContract(searchCompounds, inchikeyBatch());
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      results: [
+        { cid: 10, identifier: INCHIKEY, live: false, preferredCid: 135402006 },
+        { cid: 5280330, identifier: INCHIKEY, live: false, preferredCid: 135402006 },
+        { cid: 135402006, identifier: INCHIKEY, live: true },
+      ],
+      searchType: 'identifier',
+      totalFound: 3,
+      offset: 0,
+    });
+    expect(textOf(result)).toContain(
+      `CIDs: 10 (${PREFERRED}) (\`${INCHIKEY}\`), 5280330 (${PREFERRED}) (\`${INCHIKEY}\`), 135402006 (live) (\`${INCHIKEY}\`)`,
+    );
+    // One live-status lookup over the page, one preferred-CID lookup over its non-live CIDs.
+    expect(lookups('sids')).toEqual([[10, 5280330, 135402006]]);
+    expect(lookups('preferred')).toEqual([[10, 5280330]]);
+  });
+
+  it('reads PubChem\'s "No SIDs found" 404 as non-live, leaving preferredCid off a CID PubChem answers with itself', async () => {
+    routeIdentifiers({ [SMILES]: [130000000] }, {}, { nonLive: [130000000] });
+
+    const result = await runToolContract(searchCompounds, smilesBatch([SMILES]));
+
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as Content).results).toEqual([
+      { cid: 130000000, identifier: SMILES, live: false },
+    ]);
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(textOf(result)).toContain(`CIDs: 130000000 (non-live) (\`${SMILES}\`)`);
+    expect(lookups('sids')).toEqual([[130000000]]);
+    expect(lookups('preferred')).toEqual([[130000000]]);
+  });
+
+  it('reads the status of the returned page only', async () => {
+    routeIdentifiers({ [INCHIKEY]: [10, 5280330, 135402006] }, {}, SUPERSEDED);
+
+    const result = await runToolContract(
+      searchCompounds,
+      inchikeyBatch({ maxResults: 1, offset: 1 }),
+    );
+
+    expect(result.structuredContent).toMatchObject({
+      results: [{ cid: 5280330, identifier: INCHIKEY, live: false, preferredCid: 135402006 }],
+      totalFound: 3,
+      nextOffset: 2,
+    });
+    expect(lookups('sids')).toEqual([[5280330]]);
+    expect(lookups('preferred')).toEqual([[5280330]]);
+  });
+
+  it('carries the status beside a properties hydration, on both surfaces', async () => {
+    routeIdentifiers(
+      { [SMILES]: [130000000] },
+      {
+        [`${PUG}/compound/cid/130000000/property/MolecularFormula/JSON`]: {
+          PropertyTable: { Properties: [{ CID: 130000000, MolecularFormula: 'C10H14N2O' }] },
+        },
+      },
+      { nonLive: [130000000] },
+    );
+
+    const result = await runToolContract(
+      searchCompounds,
+      smilesBatch([SMILES], { properties: ['MolecularFormula'] }),
+    );
+
+    expect((result.structuredContent as Content).results).toEqual([
+      {
+        cid: 130000000,
+        identifier: SMILES,
+        live: false,
+        properties: { MolecularFormula: 'C10H14N2O' },
+      },
+    ]);
+    const text = textOf(result);
+    expect(text).toContain(`**CID 130000000** (non-live) — \`${SMILES}\``);
+    expect(text).toContain('MolecularFormula: `C10H14N2O`');
+  });
+
+  it.each([
+    [
+      'fails with a 503',
+      () =>
+        Response.json(
+          { Fault: { Code: 'PUGREST.ServerBusy', Message: 'Server busy' } },
+          { status: 503 },
+        ),
+    ],
+    ['answers 200 without an InformationList', () => Response.json({})],
+    [
+      'answers 200 with a SID list of the wrong shape',
+      () => Response.json({ InformationList: { Information: [{ CID: '10' }] } }),
+    ],
+  ])(
+    'leaves live off every row, with a notice and no error, when the sids lookup %s',
+    async (_label, respond) => {
+      routeIdentifiers({ [INCHIKEY]: [10, 5280330, 135402006] }, {}, SUPERSEDED);
+      interceptStatus('sids', async () => respond());
+
+      const result = await runToolContract(searchCompounds, inchikeyBatch());
+
+      expect(result.isError).toBeFalsy();
+      const content = result.structuredContent as Content;
+      expect(content.results).toEqual([
+        { cid: 10, identifier: INCHIKEY },
+        { cid: 5280330, identifier: INCHIKEY },
+        { cid: 135402006, identifier: INCHIKEY },
+      ]);
+      const notice =
+        'PubChem did not return whether CID 10, 5280330, 135402006 are live, so they carry no live field; retry the call to read it.';
+      expect(content.notice).toBe(notice);
+      expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+      expect(textOf(result)).toContain(
+        `CIDs: 10 (\`${INCHIKEY}\`), 5280330 (\`${INCHIKEY}\`), 135402006 (\`${INCHIKEY}\`)`,
+      );
+      // A side lookup: one attempt, and no preferred-CID lookup without a non-live CID.
+      expect(lookups('sids')).toHaveLength(1);
+      expect(lookups('preferred')).toEqual([]);
+    },
+  );
+
+  it('keeps live: false and leaves preferredCid off, with a notice, when the preferred-CID lookup fails', async () => {
+    routeIdentifiers({ [INCHIKEY]: [10, 5280330, 135402006] }, {}, SUPERSEDED);
+    interceptStatus('preferred', async () =>
+      Response.json(
+        { Fault: { Code: 'PUGREST.ServerBusy', Message: 'Server busy' } },
+        { status: 503 },
+      ),
+    );
+
+    const result = await runToolContract(searchCompounds, inchikeyBatch());
+
+    expect(result.isError).toBeFalsy();
+    const content = result.structuredContent as Content;
+    expect(content.results).toEqual([
+      { cid: 10, identifier: INCHIKEY, live: false },
+      { cid: 5280330, identifier: INCHIKEY, live: false },
+      { cid: 135402006, identifier: INCHIKEY, live: true },
+    ]);
+    const notice =
+      'PubChem did not return the preferred CID of non-live CID 10, 5280330, so they carry no preferredCid; retry the call to read it.';
+    expect(content.notice).toBe(notice);
+    expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+    expect(textOf(result)).toContain(`CIDs: 10 (non-live) (\`${INCHIKEY}\`)`);
+    expect(lookups('preferred')).toHaveLength(1);
+  });
+
+  it('ends the call as RequestCancelled when the caller cancels while the sids lookup is in flight', async () => {
+    routeIdentifiers({ [INCHIKEY]: [10, 5280330, 135402006] }, {}, SUPERSEDED);
+    interceptStatus('sids', hangUntilAborted);
+    const controller = new AbortController();
+    let settled = false;
+    const call = runToolContract(searchCompounds, inchikeyBatch(), {
+      context: { signal: controller.signal },
+    });
+    void call.then(() => {
+      settled = true;
+    });
+    // Abort once the sids lookup is in flight (or once the call has already answered).
+    while (!settled && lookups('sids').length === 0) {
+      await new Promise((r) => setImmediate(r));
+    }
+    controller.abort('the caller went away');
+
+    const error = errorOf(await call);
+    expect(error.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    expect(error.message).toBe('PubChem request cancelled by the caller.');
+    expect(lookups('preferred')).toEqual([]);
+  });
+
+  it('makes no status request for a batch that resolved no CID', async () => {
+    routeIdentifiers({ ghost: noCid, novel: [0] });
+
+    const result = await runToolContract(searchCompounds, smilesBatch(['ghost', 'novel']));
+
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as Content).results).toEqual([]);
+    expect(lookups('sids')).toEqual([]);
+    expect(lookups('preferred')).toEqual([]);
   });
 });

@@ -1,0 +1,43 @@
+{
+  "Record": {
+    "RecordType": "AID",
+    "RecordNumber": 1000,
+    "RecordTitle": "Screening for Inhibitors of the Mevalonate Pathway in Streptococcus Pneumoniae - MK Secondary Assay",
+    "Section": [
+      {
+        "TOCHeading": "Identity",
+        "Description": "Information describing the identity of this assay, including the assay name, data source, external identifier, deposit/modify dates and assay type.",
+        "Section": [
+          {
+            "TOCHeading": "Status",
+            "Description": "Status of this bioassay record (e.g., live, on hold, revoked).",
+            "DisplayControls": {
+              "MoveToTop": true
+            },
+            "Information": [
+              {
+                "ReferenceNumber": 1,
+                "Value": {
+                  "StringWithMarkup": [
+                    {
+                      "String": "Live"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "Reference": [
+      {
+        "ReferenceNumber": 1,
+        "SourceName": "PubChem",
+        "SourceID": "PubChem",
+        "Description": "Data deposited in or computed by PubChem",
+        "URL": "https://pubchem.ncbi.nlm.nih.gov"
+      }
+    ]
+  }
+}

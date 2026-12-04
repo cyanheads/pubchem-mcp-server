@@ -1,17 +1,18 @@
 /**
- * @fileoverview Resource — a compound's core physicochemical properties by CID.
+ * @fileoverview Resource — a compound's core physicochemical properties and status by CID.
  * @module mcp-server/resources/definitions/compound.resource
  */
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { readCompoundStatus, statusNotices } from '@/services/pubchem/compound-status.js';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { DEFAULT_PROPERTIES, MAX_CID } from '@/services/pubchem/types.js';
 
 export const compoundResource = resource('pubchem://compound/{cid}', {
   name: 'pubchem-compound',
   description:
-    'Core physicochemical properties for a PubChem compound by CID. Use pubchem_get_compound_details to select properties or add descriptions, synonyms, drug-likeness, and classification.',
+    'Core physicochemical properties for a PubChem compound by CID, with its status: live is false when PubChem marks the CID non-live (no live substance links to it any more), and preferredCid then names the CID PubChem prefers in its place, when there is one. An absent live means PubChem did not return the status; notice then says so, as it does for a preferred CID PubChem did not return. Use pubchem_get_compound_details to select properties or add descriptions, synonyms, drug-likeness, and classification.',
   mimeType: 'application/json',
   params: z.object({
     cid: z.coerce.number().int().min(1).max(MAX_CID).describe('PubChem Compound ID.'),
@@ -36,6 +37,14 @@ export const compoundResource = resource('pubchem://compound/{cid}', {
       });
     }
     const { CID: _CID, ...properties } = row;
-    return { cid: params.cid, properties };
+    // Best-effort side lookups (#105): a status PubChem did not return is left out and named.
+    const status = await readCompoundStatus(client, [params.cid], ctx.signal);
+    const notices = statusNotices(status);
+    return {
+      cid: params.cid,
+      ...status.statuses.get(params.cid),
+      properties,
+      ...(notices.length > 0 && { notice: notices.join(' ') }),
+    };
   },
 });

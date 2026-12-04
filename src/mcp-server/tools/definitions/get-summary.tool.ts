@@ -6,8 +6,9 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
-import { MAX_INT32 } from '@/services/pubchem/types.js';
+import { getPubChemClient, type PubChemClient } from '@/services/pubchem/pubchem-client.js';
+import { type AssayRecordStatus, MAX_INT32 } from '@/services/pubchem/types.js';
+import { unlessFailed } from '@/services/pubchem/unless-failed.js';
 import { normalizeProteinAccession } from './identifier-case.js';
 import {
   type CappedInput,
@@ -155,6 +156,39 @@ const entitySummaryDataSchema = z.object({
 
 type EntitySummaryData = z.infer<typeof entitySummaryDataSchema>;
 
+const summaryRowSchema = z
+  .object({
+    identifier: z
+      .union([
+        z.string().describe('String identifier (e.g. UniProt accession).'),
+        z.number().describe('Numeric identifier (e.g. AID, Gene ID, Tax ID).'),
+      ])
+      .describe(
+        'Queried identifier: a number for assay, gene, and taxonomy; the accession for protein; the piece as sent when invalid.',
+      ),
+    found: z.boolean().describe('Whether the entity was found.'),
+    invalid: z
+      .boolean()
+      .optional()
+      .describe(
+        'True when the identifier is not in the form entityType expects; it was not looked up. Omitted otherwise.',
+      ),
+    status: z
+      .string()
+      .optional()
+      .describe(
+        'Record status PubChem lists for an assay it has no live summary for (found: false), as PubChem writes it, e.g. "Revoked"; data.name then carries the record\'s title when PubChem keeps one. Omitted when PubChem has no record of the AID or the status could not be read; the notice says which.',
+      ),
+    data: entitySummaryDataSchema
+      .optional()
+      .describe(
+        "Entity summary data. Populated fields depend on entityType. On an assay row with a status (found: false), only name: the record's title, when PubChem keeps one.",
+      ),
+  })
+  .describe('Per-identifier summary result.');
+
+type SummaryRow = z.infer<typeof summaryRowSchema>;
+
 export const getSummary = tool('pubchem_get_summary', {
   title: 'Get Entity Summary',
   description:
@@ -177,30 +211,7 @@ export const getSummary = tool('pubchem_get_summary', {
   output: z.object({
     entityType: z.string().describe('Entity type queried.'),
     summaries: z
-      .array(
-        z
-          .object({
-            identifier: z
-              .union([
-                z.string().describe('String identifier (e.g. UniProt accession).'),
-                z.number().describe('Numeric identifier (e.g. AID, Gene ID, Tax ID).'),
-              ])
-              .describe(
-                'Queried identifier: a number for assay, gene, and taxonomy; the accession for protein; the piece as sent when invalid.',
-              ),
-            found: z.boolean().describe('Whether the entity was found.'),
-            invalid: z
-              .boolean()
-              .optional()
-              .describe(
-                'True when the identifier is not in the form entityType expects; it was not looked up. Omitted otherwise.',
-              ),
-            data: entitySummaryDataSchema
-              .optional()
-              .describe('Entity summary data. Populated fields depend on entityType.'),
-          })
-          .describe('Per-identifier summary result.'),
-      )
+      .array(summaryRowSchema)
       .describe('Summary results, one per identifier piece looked up, in input order.'),
     unprocessed: z
       .array(z.string())
@@ -270,21 +281,37 @@ export const getSummary = tool('pubchem_get_summary', {
     const served = split.served;
     const unprocessed = split.unprocessed.map((p) => String(p.id));
 
-    const summaries = await Promise.all(
-      served.map(async (piece) => {
-        if (!piece.valid) return { identifier: piece.id, found: false as const, invalid: true };
+    const looked = await Promise.all(
+      served.map(async (piece): Promise<SummaryRow> => {
+        if (!piece.valid) return { identifier: piece.id, found: false, invalid: true };
         const raw = await client.getEntitySummary(entityType, piece.id, ctx.signal);
-        if (!raw) return { identifier: piece.id, found: false as const };
+        if (!raw) return { identifier: piece.id, found: false };
 
         const data = extractSummary(entityType, raw);
-        return { identifier: piece.id, found: true as const, data };
+        return { identifier: piece.id, found: true, data };
       }),
     );
+    const statuses: AssayStatuses =
+      entityType === 'assay'
+        ? await readMissingAssayStatuses(client, looked, ctx.signal)
+        : new Map();
+    const summaries = looked.map((row): SummaryRow => {
+      const record = statuses.get(row.identifier);
+      if (!record) return row;
+      // The record's title rides where a found assay's summary carries its name.
+      return record.name === undefined
+        ? { ...row, status: record.status }
+        : { ...row, status: record.status, data: { name: record.name } };
+    });
 
     const foundCount = summaries.filter((s) => s.found).length;
     const invalidIds = served.filter((p) => !p.valid).map((p) => `"${clipEcho(String(p.id))}"`);
     const lookedUp = served.length - invalidIds.length;
     const notFound = lookedUp - foundCount;
+    const listed = [...statuses].filter((e): e is [number, AssayRecordStatus] => e[1] != null);
+    const unread = [...statuses].filter(([, status]) => status === undefined).map(([aid]) => aid);
+    // A row PubChem lists by status is accounted for; the verify-the-ID advice is for the rest.
+    const unexplained = notFound - summaries.filter((s) => s.status !== undefined).length;
 
     ctx.log.info('Summaries fetched', {
       entityType,
@@ -302,11 +329,36 @@ export const getSummary = tool('pubchem_get_summary', {
         `Not looked up (${invalidIds.length} invalid): ${invalidIds.join(', ')} — each ${entityType} identifier must be a ${ID_FORMS[entityType]}.`,
       );
     }
-    if (notFound > 0) {
+    if (listed.length > 0) {
+      const records = listed.map(
+        ([aid, { status, name }]) =>
+          `AID ${aid} (record status "${status}"${name === undefined ? '' : `, record name "${name}"`})`,
+      );
+      noticeParts.push(`PubChem has no live assay with ${records.join(', ')}.`);
+      const titled = listed.filter(([, record]) => record.name !== undefined).length;
+      if (titled > 0) {
+        noticeParts.push(
+          `If ${titled === 1 ? 'the' : 'a'} record name points to a biological target, search pubchem_search_assays for that target by gene symbol or protein name.`,
+        );
+      }
+      const untitled = listed.filter(([, record]) => record.name === undefined);
+      if (untitled.length > 0) {
+        noticeParts.push(
+          `PubChem keeps no name for the ${untitled.length === 1 ? 'record' : 'records'} of ${untitled.map(([aid]) => `AID ${aid}`).join(', ')}, so the response names no target to search for.`,
+        );
+      }
+    }
+    if (unexplained > 0) {
       noticeParts.push(
-        `${notFound} of ${lookedUp} ${entityType} identifier(s) not found. Verify the ID type matches entityType="${entityType}" (assay: AID, gene: Gene ID, protein: UniProt accession, taxonomy: Tax ID).`,
+        `${unexplained} of ${lookedUp} ${entityType} identifier(s) not found. Verify the ID type matches entityType="${entityType}" (assay: AID, gene: Gene ID, protein: UniProt accession, taxonomy: Tax ID).`,
       );
     }
+    if (unread.length > 0) {
+      noticeParts.push(
+        `PubChem's record status could not be read for ${unread.map((aid) => `AID ${aid}`).join(', ')}, so ${unread.length === 1 ? 'it' : 'they'} may be revoked rather than never issued.`,
+      );
+    }
+    // notice() is last-wins: every part goes out in one call.
     if (noticeParts.length > 0) ctx.enrich.notice(noticeParts.join(' '));
 
     return unprocessed.length > 0
@@ -326,14 +378,15 @@ export const getSummary = tool('pubchem_get_summary', {
       const identifier = copyBack(s.identifier);
       if (s.invalid) {
         lines.push(`**Identifier invalid for this entityType, not looked up:** ${identifier}`, '');
-      }
-      if (!s.found || !s.data) {
-        if (!s.invalid) lines.push(`**Identifier not found:** ${identifier}`, '');
-        continue;
+        if (!s.found) continue;
       }
 
-      lines.push(`**Identifier found:** ${identifier}`);
-      for (const [key, value] of Object.entries(s.data)) {
+      lines.push(`**Identifier ${s.found ? 'found' : 'not found'}:** ${identifier}`);
+      // An upstream label, escaped like the summary's other labels.
+      if (s.status !== undefined) lines.push(`  Record status: ${escapeMarkdownInline(s.status)}`);
+      // A found row's summary, or the name of a record PubChem lists only by status.
+      const data = s.data ?? {};
+      for (const [key, value] of Object.entries(data)) {
         if (value == null) continue;
         const label = `  ${formatKey(key)}:`;
         // description and comment are upstream prose — each framed as a blockquote, closed by a
@@ -348,9 +401,9 @@ export const getSummary = tool('pubchem_get_summary', {
           );
           continue;
         }
-        if (key === 'targets' && s.data.targets) {
+        if (key === 'targets' && data.targets) {
           // Objects, not strings — each renders as accession and name, pipe-separated like synonyms.
-          const items = s.data.targets.map(
+          const items = data.targets.map(
             (t) =>
               `${t.accession === undefined ? 'accession not available' : literalData(t.accession)} — ${t.name === undefined ? 'name not available' : literalData(t.name)}`,
           );
@@ -386,6 +439,38 @@ export const getSummary = tool('pubchem_get_summary', {
     return [{ type: 'text', text: lines.join('\n') }];
   },
 });
+
+// ── Record status of missing assays ─────────────────────────────────
+
+/** Per missing AID: PubChem's record status and title; null when PubChem has no record of the
+ * AID; undefined when the read failed. */
+type AssayStatuses = Map<SummaryRow['identifier'], AssayRecordStatus | null | undefined>;
+
+/**
+ * The record status and title of each distinct AID PubChem served no summary for — one side
+ * lookup per AID, sent once every summary is in, so none takes a rate-limit slot ahead of a
+ * summary. PUG REST answers a revoked AID as it answers one never issued; PUG View still lists a
+ * revoked record, its status, and its title. A failed read degrades to undefined; a
+ * cancellation ends the call.
+ */
+async function readMissingAssayStatuses(
+  client: PubChemClient,
+  rows: SummaryRow[],
+  signal: AbortSignal,
+): Promise<AssayStatuses> {
+  const missing = new Set(
+    rows.flatMap((r) =>
+      !r.found && !r.invalid && typeof r.identifier === 'number' ? [r.identifier] : [],
+    ),
+  );
+  return new Map(
+    await Promise.all(
+      [...missing].map(
+        async (aid) => [aid, await unlessFailed(client.getAssayStatus(aid, signal))] as const,
+      ),
+    ),
+  );
+}
 
 // ── Summary extraction per entity type ──────────────────────────────
 

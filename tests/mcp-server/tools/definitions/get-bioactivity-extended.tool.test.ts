@@ -1006,6 +1006,8 @@ describe('getBioactivity counts and filters by the first listed or matched targe
     for (const field of [activeCount, inactiveCount]) {
       expect(field.description).toMatch(/first listed target/);
       expect(field.description).toMatch(/multi-target assay counts by its first target only/);
+      // #107: an assay's outcome against a target is settled over all of the compound's rows.
+      expect(field.description).toMatch(/Active when any of the compound's rows for it is Active/);
     }
     expect(getBioactivity.input.shape.outcomeFilter.description).toMatch(
       /the target a target filter matched, else the first target the assay lists/,
@@ -1520,5 +1522,342 @@ describe('getBioactivity activityName matching and potency order (#102)', () => 
     expect(result.isError).toBe(true);
     expect((result.structuredContent as { error: { code: number } }).error.code).toBe(-32602);
     expect(mockClient.getAssaySummary).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Every row of every celecoxib (CID 2662) AID that names the progesterone receptor (Gene 5241)
+ * or the androgen receptor (Gene 367), plus AID 624296's two rows, cut from PubChem's live
+ * assaysummary response of 2026-12-03. Several of these AIDs hold rows of one target whose
+ * outcomes differ.
+ */
+const celecoxibPgrArTable: unknown = JSON.parse(
+  readFileSync(new URL('../../../fixtures/assaysummary-2662-pgr-ar.json', import.meta.url), 'utf8'),
+);
+
+type TaggedValue = { name?: string; value: number; unit?: string; outcome?: string };
+
+/** One call on the celecoxib PGR/AR table, through the real parser and the production parse. */
+async function onPgrAr(input: Record<string, unknown>) {
+  serveAssayTable(celecoxibPgrArTable);
+  const result = await runToolContract(getBioactivity, { cid: 2662, ...input } as never);
+  return {
+    result,
+    structured: result.structuredContent as {
+      totalAssays: number;
+      activeCount: number;
+      inactiveCount: number;
+      results: Array<{ aid: number; outcome: string; activityValues: TaggedValue[] }>;
+    },
+  };
+}
+
+const ac50 = (value: number, outcome?: string): TaggedValue => ({
+  name: 'AC50',
+  value,
+  unit: 'uM',
+  ...(outcome !== undefined && { outcome }),
+});
+
+describe("getBioactivity reads a target's outcome over all of its rows (#107)", () => {
+  it('finds AID 1347031 Active against PGR beside AIDs 2283910 and 2283928', async () => {
+    const { structured } = await onPgrAr({ targetGeneId: 5241, outcomeFilter: 'active' });
+
+    expect(structured.results.map((r) => [r.aid, r.outcome])).toEqual([
+      [1347031, 'Active'],
+      [2283910, 'Active'],
+      [2283928, 'Active'],
+    ]);
+  });
+
+  it('counts activeCount and inactiveCount by the settled outcome', async () => {
+    const { structured } = await onPgrAr({ maxResults: 100 });
+    const outcome = (aid: number) => structured.results.find((r) => r.aid === aid)?.outcome;
+
+    expect(structured).toMatchObject({ totalAssays: 37, activeCount: 13, inactiveCount: 9 });
+    expect([outcome(743042), outcome(624296)]).toEqual(['Active', 'Inconclusive']);
+  });
+
+  it("keeps the Inactive row's AC50 on AID 2283747, tagged, on both surfaces", async () => {
+    const { result, structured } = await onPgrAr({ targetGeneId: 367, maxResults: 100 });
+
+    expect(structured.results.find((r) => r.aid === 2283747)?.activityValues).toEqual([
+      ac50(62.323),
+      ac50(69.3754),
+      ac50(0.000143155, 'Inactive'),
+    ]);
+    expect(textOf(result)).toContain(
+      '  AC50: 62.323 uM\n  AC50: 69.3754 uM\n  AC50: 0.000143155 uM (Inactive)\n',
+    );
+  });
+
+  it('ranks AR assays by their untagged AC50s only: AID 2283747 at 62.323, not 0.000143155', async () => {
+    const { structured } = await onPgrAr({
+      targetGeneId: 367,
+      outcomeFilter: 'active',
+      activityName: ['AC50'],
+      sort: 'potency',
+      maxResults: 100,
+    });
+
+    expect(structured.results.map((r) => [r.aid, lowest(r)])).toEqual([
+      [2283787, 12.6795],
+      [2283395, 13.4103],
+      [2283997, 26.6217],
+      [2283353, 33.7063],
+      [2283747, 62.323],
+      [2283391, 69.4853],
+      [2283354, 72.585],
+    ]);
+    expect(structured.results[4]!.activityValues).toEqual([ac50(62.323), ac50(69.3754)]);
+  });
+});
+
+describe('getBioactivity leaves a tagged value out of activityName and the potency order (#107)', () => {
+  const tagged = (name: string, v: number, outcome: string): TaggedValue => ({
+    name,
+    value: v,
+    unit: 'uM',
+    outcome,
+  });
+  const plain = (name: string, v: number): TaggedValue => ({ name, value: v, unit: 'uM' });
+  const row = (aid: number, values: TaggedValue[]): BioactivityRow => ({
+    aid,
+    assayName: `Assay ${aid}`,
+    outcome: 'Active',
+    activityValues: values,
+  });
+
+  async function run(rows: BioactivityRow[], input: Record<string, unknown>) {
+    mockClient.getAssaySummary.mockResolvedValueOnce(summary(rows));
+    const ctx = newCtx();
+    const result = await getBioactivity.handler(
+      getBioactivity.input.parse({ cid: 2244, ...input }),
+      ctx,
+    );
+    return { result, enrichment: getEnrichment(ctx) };
+  }
+
+  it('keeps only untagged values of the name, and drops a row whose only match is tagged', async () => {
+    const rows = [
+      row(1, [tagged('IC50', 0.001, 'Inactive'), plain('IC50', 5)]),
+      row(2, [tagged('IC50', 0.0001, 'Inconclusive')]),
+      row(3, [plain('IC50', 2)]),
+    ];
+
+    const { result, enrichment } = await run(rows, { activityName: ['IC50'], sort: 'potency' });
+
+    expect(result.results.map((r) => [r.aid, r.activityValues])).toEqual([
+      [3, [plain('IC50', 2)]],
+      [1, [plain('IC50', 5)]],
+    ]);
+    expect(enrichment.filteredCount).toBe(2);
+  });
+
+  it('lists in the miss notice only the names an untagged value carries', async () => {
+    const rows = [
+      row(1, [tagged('AC50', 1, 'Inactive'), plain('IC50', 2)]),
+      row(2, [tagged('Kd', 3, 'Inactive')]),
+    ];
+
+    const { enrichment } = await run(rows, { activityName: ['Ki'] });
+
+    expect(enrichment.notice).toBe(
+      'CID 2244 has 2 assay(s) but none reports an activity value named "Ki" against its reported target. Activity names on those assays: IC50. Pass one of them in activityName.',
+    );
+  });
+
+  it('says so when every named value on those assays is tagged', async () => {
+    const { enrichment } = await run([row(1, [tagged('AC50', 1, 'Inactive')]), row(2, [])], {
+      activityName: ['AC50'],
+    });
+
+    expect(enrichment.notice).toBe(
+      'CID 2244 has 2 assay(s) but none reports an activity value named "AC50" against its reported target. Their named values come only from rows whose outcome differs from the assay\'s (marked with that outcome), which activityName never matches; omit activityName to see them.',
+    );
+  });
+});
+
+type AidResult = BioactivityResult & {
+  aidFilter?: number[];
+  aidsNotInProfile?: number[];
+  returnedCount: number;
+  results: Array<BioactivityResult['results'][number] & Record<string, unknown>>;
+};
+
+/** The notice a call carries when no listed AID has a row in CID 2662's table. */
+const noneListedNotice = (lead: string) =>
+  `${lead} for CID 2662 in PubChem's assay summary. PubChem files a result under the CID of the substance the assay tested, which may be this compound's parent or a salt form: pubchem_search_compounds with searchType "assay", the AID as aid, and activeOnly false lists the CIDs an assay tested.`;
+
+describe('getBioactivity aid filter (#108)', () => {
+  async function onCox2(input: Record<string, unknown>) {
+    const { result, structured } = await onCelecoxib({ cid: 2662, ...input });
+    return { result, structured: structured as AidResult };
+  }
+
+  it('reads one assay of a compound from one upstream request', async () => {
+    const { result, structured } = await onCox2({ aid: [362870] });
+
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1);
+    expect(structured.results).toEqual([
+      {
+        aid: 362870,
+        assayName: 'Inhibition of COX2',
+        assayType: 'Confirmatory',
+        pmids: [17714833],
+        outcome: 'Active',
+        targetAccession: 'P35354',
+        targetGeneId: 5743,
+        activityValues: [{ name: 'IC50', value: 0.00052, unit: 'uM' }],
+      },
+    ]);
+    expect(structured).toMatchObject({ filteredCount: 1, returnedCount: 1, aidFilter: [362870] });
+    expect(structured).not.toHaveProperty('aidsNotInProfile');
+    expect(structured).not.toHaveProperty('notice');
+    expect(readTrailerValue(textOf(result), 'aidFilter')).toBe('[362870]');
+  });
+
+  it('lists an AID the profile lacks in aidsNotInProfile, on an under-cap page, in input order', async () => {
+    const { result, structured } = await onCox2({ aid: [999999999, 362870, 5, 362870] });
+
+    expect(structured.results.map((r) => r.aid)).toEqual([362870]);
+    expect(structured).toMatchObject({
+      filteredCount: 1,
+      aidFilter: [999999999, 362870, 5],
+      aidsNotInProfile: [999999999, 5],
+    });
+    expect(structured).not.toHaveProperty('notice');
+    expect(readTrailerValue(textOf(result), 'aidsNotInProfile')).toBe('[999999999,5]');
+  });
+
+  it('returns a zero-result page with the notice when no listed AID is in the profile', async () => {
+    const one = await onCox2({ aid: [999999999] });
+    const two = await onCox2({ aid: [999999999, 5] });
+
+    expect(one.result.isError).toBeFalsy();
+    expect(one.structured).toMatchObject({
+      results: [],
+      filteredCount: 0,
+      returnedCount: 0,
+      aidFilter: [999999999],
+      aidsNotInProfile: [999999999],
+      notice: noneListedNotice('AID 999999999 has no result'),
+    });
+    expect(readBlockquotes(textOf(one.result)).at(-1)).toBe(
+      noneListedNotice('AID 999999999 has no result'),
+    );
+    expect(two.structured.notice).toBe(noneListedNotice('None of the 2 AIDs in aid has a result'));
+  });
+
+  it('names the AID filter when another filter removes the listed assays, with no aidsNotInProfile', async () => {
+    const { structured } = await onCox2({ aid: [362870], outcomeFilter: 'inactive' });
+
+    expect(structured).toMatchObject({ results: [], filteredCount: 0, aidFilter: [362870] });
+    expect(structured).not.toHaveProperty('aidsNotInProfile');
+    expect(structured.notice).toBe(
+      'CID 2662 has 347 assay(s) but none match aid=[362870] with outcomeFilter="inactive". Use outcomeFilter="all" to see them.',
+    );
+  });
+
+  it('ranks and pages only the listed assays under the target, name, and potency filters', async () => {
+    const listed = { aid: [2017777, 54560, 362870, 46698, 1751838], targetGeneId: 5743 };
+    const first = await onCox2({ ...listed, activityName: ['IC50'], sort: 'potency' });
+    const page = await onCox2({
+      ...listed,
+      activityName: ['IC50'],
+      sort: 'potency',
+      offset: 1,
+      maxResults: 2,
+    });
+
+    expect(first.structured.results.map((r) => [r.aid, lowest(r)])).toEqual([
+      [362870, 0.00052],
+      [46698, 0.002],
+      [54560, 0.002],
+      [2017777, 0.04],
+    ]);
+    expect(first.structured.filteredCount).toBe(4);
+    expect(page.structured.results.map((r) => r.aid)).toEqual([46698, 54560]);
+    expect(page.structured).toMatchObject({ filteredCount: 4, nextOffset: 3 });
+  });
+
+  it('counts a long list as AIDs in the none-match notice', async () => {
+    const aid = Array.from({ length: 11 }, (_, i) => 362870 + i);
+    const { structured } = await onCox2({ aid, outcomeFilter: 'inactive' });
+
+    expect(structured.notice).toBe(
+      'CID 2662 has 347 assay(s) but none match aid (11 AIDs) with outcomeFilter="inactive". Use outcomeFilter="all" to see them.',
+    );
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      'no bioactivity data',
+      {},
+      'No bioactivity data found for CID 2662. The compound may be uncharacterized, or verify the CID with pubchem_search_compounds.',
+    ],
+    [
+      'two targets the inputs name differently',
+      { targetGeneId: 5742, targetAccession: 'P35354' },
+      "targetGeneId 5742 and targetAccession P35354 name different targets in CID 2662's assays: GeneID 5742 belongs to [GeneID:5742 accession:P23219], accession P35354 belongs to [GeneID:5743 accession:P35354]. Pass one of the two, or call once per target.",
+    ],
+  ])('joins the missing-AID notice with the %s notice in one', async (_label, input, first) => {
+    const rows: BioactivityRow[] =
+      'targetGeneId' in input ? [{ ...activeRow, aid: 1, targetGeneId: 5742 }] : [];
+    mockClient.getAssaySummary.mockResolvedValueOnce({
+      rows,
+      targetGroups: [
+        { accessions: ['P23219'], geneIds: [5742] },
+        { accessions: ['P35354'], geneIds: [5743] },
+      ],
+    });
+
+    const result = await runToolContract(getBioactivity, { cid: 2662, aid: [7], ...input });
+    const structured = result.structuredContent as AidResult;
+
+    expect(structured.aidsNotInProfile).toEqual([7]);
+    expect(structured.notice).toBe(`${first} ${noneListedNotice('AID 7 has no result')}`);
+  });
+
+  it('adds nothing to a call without aid', async () => {
+    const { structured } = await onCox2({ targetGeneId: 5743, maxResults: 1 });
+
+    expect(structured).not.toHaveProperty('aidFilter');
+    expect(structured).not.toHaveProperty('aidsNotInProfile');
+  });
+
+  it.each([
+    ['an empty list', { aid: [] }],
+    ['1,001 AIDs', { aid: Array.from({ length: 1001 }, (_, i) => i + 1) }],
+    ['AID 0', { aid: [0] }],
+    ['AID 2147483648', { aid: [2147483648] }],
+    ['a fractional AID', { aid: [1.5] }],
+  ])('rejects %s at the schema', async (_label, input) => {
+    const result = await runToolContract(getBioactivity, { cid: 2662, ...input } as never);
+
+    expect(result.isError).toBe(true);
+    expect((result.structuredContent as { error: { code: number } }).error.code).toBe(-32602);
+    expect(mockClient.getAssaySummary).not.toHaveBeenCalled();
+  });
+
+  it('accepts 1,000 AIDs and AID 2147483647', () => {
+    const thousand = Array.from({ length: 1000 }, (_, i) => i + 1);
+    expect(() => getBioactivity.input.parse({ cid: 2662, aid: thousand })).not.toThrow();
+    expect(() => getBioactivity.input.parse({ cid: 2662, aid: [2147483647] })).not.toThrow();
+  });
+
+  it.each([
+    ['a lone integer, as pubchem_search_compounds takes aid', 362870],
+    ['a lone numeric string', '362870'],
+    ['a numeric string in the list', ['362870']],
+  ])('reads %s as a one-AID list', async (_label, aid) => {
+    const { structured } = await onCox2({ aid });
+
+    expect(structured.aidFilter).toEqual([362870]);
+    expect(structured.results.map((r) => r.aid)).toEqual([362870]);
+  });
+
+  it('omits aid when it is absent', () => {
+    expect(getBioactivity.input.parse({ cid: 2662 })).not.toHaveProperty('aid');
   });
 });

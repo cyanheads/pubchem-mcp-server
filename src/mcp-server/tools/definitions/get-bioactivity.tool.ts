@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import {
+  type ActivityValue,
   type AssayTargetActivity,
   type BioactivityRow,
   MAX_CID,
@@ -21,6 +22,7 @@ import {
   capPageSize,
   cappedInputsField,
   INPUT_CEILING,
+  readIdList,
   renderCappedInputs,
 } from './input-caps.js';
 import { clipEcho, literalData, renderNotice } from './untrusted-text.js';
@@ -43,6 +45,12 @@ const activityValueSchema = z
       .string()
       .optional()
       .describe('Unit of measurement (e.g. uM, nM). Omitted when not reported.'),
+    outcome: z
+      .string()
+      .optional()
+      .describe(
+        "Outcome of the rows this value came from, present only when it differs from the outcome of the target it is listed under — e.g. an Inactive row's AC50 under an Active target. Such a value never matches activityName and never sets the potency order.",
+      ),
   })
   .describe('Quantitative activity measurement entry.');
 
@@ -103,6 +111,11 @@ const describeTargetIds = (
     ...[...accessions].map((a) => `accession:${frame(a)}`),
   ].join(' ');
 
+/** How a notice names the aid filter: its AIDs when there are a few, otherwise their count (the
+ * aidFilter echo lists them all). */
+const describeAidFilter = (aids: number[]): string =>
+  aids.length <= 10 ? `aid=[${aids.join(', ')}]` : `aid (${aids.length} AIDs)`;
+
 /**
  * Expand the caller's Gene ID and/or accession to every identifier the compound's assay
  * table connects them to. Both inputs name one target: they match either, unless the table
@@ -148,20 +161,31 @@ function compareNames(a: string, b: string): number {
   return 0;
 }
 
+/** A value the activity-name filter can keep: named, and from a row whose outcome is its
+ * target's — a value tagged with another row outcome never matches. */
+const matchableName = (v: ActivityValue): string | undefined =>
+  v.outcome === undefined ? v.name : undefined;
+
 /**
- * The record with its reported target's values narrowed to those whose name `names` holds (by
- * {@link nameKey}); undefined when none is. `otherTargets` are left as they are.
+ * The record with its reported target's values narrowed to the matchable ones whose name
+ * `names` holds (by {@link nameKey}); undefined when none is. `otherTargets` are left as they
+ * are.
  */
 function keepNamedValues(
   row: BioactivityRow,
   names: Map<string, string>,
 ): BioactivityRow | undefined {
-  const kept = row.activityValues.filter((v) => v.name !== undefined && names.has(nameKey(v.name)));
+  const kept = row.activityValues.filter((v) => {
+    const name = matchableName(v);
+    return name !== undefined && names.has(nameKey(name));
+  });
   return kept.length > 0 ? { ...row, activityValues: kept } : undefined;
 }
 
 /** Rows ordered by their lowest activity value, ascending, ties to the lower AID. Every row
- * holds at least one value, and every value in a compound's table shares one unit. */
+ * holds at least one value, every value in a compound's table shares one unit, and none carries
+ * a row-outcome tag: {@link keepNamedValues}, which the potency order always follows, drops
+ * those. */
 function byPotency(rows: BioactivityRow[]): BioactivityRow[] {
   return rows
     .map((row) => ({
@@ -175,7 +199,7 @@ function byPotency(rows: BioactivityRow[]): BioactivityRow[] {
 export const getBioactivity = tool('pubchem_get_bioactivity', {
   title: 'Get Bioactivity',
   description:
-    'Get a compound\'s bioactivity profile: which assays tested it, activity outcomes (Active/Inactive/Inconclusive), target identifiers (NCBI Gene ID, UniProt/GenBank accession), quantitative values (IC50, EC50, Ki, etc.), each assay\'s type (confirmatory, screening, summary, other), and the PubMed IDs it cites. Filter by outcome, a specific molecular target (NCBI Gene ID or protein accession), assay type, and/or activity name (e.g. IC50) to focus the profile, and rank by potency within the named measurements — e.g. "is this compound active against target T in confirmatory assays?" or "what is its lowest IC50 against T?".',
+    'Get a compound\'s bioactivity profile: which assays tested it, activity outcomes (Active/Inactive/Inconclusive), target identifiers (NCBI Gene ID, UniProt/GenBank accession), quantitative values (IC50, EC50, Ki, etc.), each assay\'s type (confirmatory, screening, summary, other), and the PubMed IDs it cites. Filter by outcome, a specific molecular target (NCBI Gene ID or protein accession), named AIDs, assay type, and/or activity name (e.g. IC50) to focus the profile, and rank by potency within the named measurements — e.g. "is this compound active against target T in confirmatory assays?", "what is its lowest IC50 against T?", or "what did it do in AID N?".',
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -192,7 +216,7 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       .enum(['active', 'inactive', 'all'])
       .default('all')
       .describe(
-        'Filter by activity outcome against each assay\'s reported target: the target a target filter matched, else the first target the assay lists. For a multi-target assay, outcomes against its other targets (in otherTargets) do not count. "active" keeps assays where that outcome is Active — most useful for understanding biological profile. Default: "all".',
+        'Filter by activity outcome against each assay\'s reported target: the target a target filter matched, else the first target the assay lists. That outcome reads over every row the assay holds for the compound against the target (one per substance tested): Active when any row is Active, as PubChem lists a compound\'s active assays; otherwise the first of Probe, Inconclusive, Inactive, Unspecified that a row records. For a multi-target assay, outcomes against its other targets (in otherTargets) do not count. "active" keeps assays where that outcome is Active — most useful for understanding biological profile. Default: "all".',
       ),
     targetGeneId: z
       .number()
@@ -209,6 +233,26 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       .describe(
         'Filter to assays against this target protein accession (UniProt/RefSeq/GenBank/PDB chain), e.g. "P35354", including assays recorded only under a Gene ID or another accession this compound\'s assay table pairs with it. Uppercased before matching; a PDB chain ID (the "A" in "1ZHH_A") is kept as given. With targetGeneId, both must name the same target — when the table ties them to different targets, nothing matches. Obtain accessions from an assay\'s targets in pubchem_get_summary (entityType "assay"), the accession:X in a pubchem_get_compound_interactions target entry\'s partner, or the targetAccession field of a result here without a target filter.',
       ),
+    // A lone AID, as pubchem_search_compounds takes `aid`, reads as a one-AID list.
+    aid: z
+      .preprocess(
+        readIdList,
+        z
+          .array(
+            z
+              .number()
+              .int()
+              .min(1)
+              .max(MAX_INT32)
+              .describe(`PubChem Assay ID (AID), from 1 to ${MAX_INT32}.`),
+          )
+          .min(1)
+          .max(INPUT_CEILING),
+      )
+      .optional()
+      .describe(
+        `Keep only these assays, by PubChem Assay ID (up to ${INPUT_CEILING}; a repeated AID counts once) — e.g. the AIDs pubchem_search_assays found for a target, or the one pubchem_search_compounds listed this compound under. Combines with every other filter, before sort and offset, so filteredCount and paging count only the listed assays. A listed AID with no row in this compound's assay summary is returned in aidsNotInProfile.`,
+      ),
     assayType: z
       .array(z.enum(ASSAY_TYPES))
       .min(1)
@@ -221,13 +265,13 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       .min(1)
       .optional()
       .describe(
-        'Keep only assays whose reported target has an activity value with one of these measurement names (e.g. ["IC50"], ["Ki", "Kd"]), and narrow that target\'s activityValues to the matching values; otherTargets are left as they are. Names match whole and regardless of case ("ic50" matches "IC50", not "IC50 relative"); a value with no name never matches; blank entries are ignored. Applied after the outcome, target, and assay-type filters, so filteredCount and paging count only the assays it keeps.',
+        'Keep only assays whose reported target has an activity value with one of these measurement names (e.g. ["IC50"], ["Ki", "Kd"]), and narrow that target\'s activityValues to the matching values; otherTargets are left as they are. Names match whole and regardless of case ("ic50" matches "IC50", not "IC50 relative"); a value with no name, or one carrying its own outcome (from a row whose outcome differs from the target\'s), never matches; blank entries are ignored. Applied after the outcome, target, assay-type, and AID filters, so filteredCount and paging count only the assays it keeps.',
       ),
     sort: z
       .enum(['table', 'potency'])
       .default('table')
       .describe(
-        '"table" (default) keeps PubChem\'s assay order (by AID). "potency" orders assays by their lowest matching activity value, ascending (most potent first), ties to the lower AID; every value in a compound\'s table shares one unit (uM). "potency" requires activityName: the value column also holds non-potency measurements (Cmax, solubility, rate constants, unnamed values), so a name-blind order would rank them as potencies.',
+        '"table" (default) keeps PubChem\'s assay order (by AID). "potency" orders assays by their lowest matching activity value, ascending (most potent first), ties to the lower AID; every value in a compound\'s table shares one unit (uM), and a value carrying its own outcome never matches, so it never sets the order. "potency" requires activityName: the value column also holds non-potency measurements (Cmax, solubility, rate constants, unnamed values), so a name-blind order would rank them as potencies.',
       ),
     offset: z
       .number()
@@ -257,12 +301,12 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
     activeCount: z
       .number()
       .describe(
-        'Assays whose outcome against their first listed target is "Active", across all assays and before any filter. A multi-target assay counts by its first target only.',
+        'Assays whose outcome against their first listed target is "Active", across all assays and before any filter: Active when any of the compound\'s rows for it is Active, as PubChem lists a compound\'s active assays. A multi-target assay counts by its first target only.',
       ),
     inactiveCount: z
       .number()
       .describe(
-        'Assays whose outcome against their first listed target is "Inactive", across all assays and before any filter. A multi-target assay counts by its first target only.',
+        'Assays whose outcome against their first listed target is "Inactive", across all assays and before any filter. An outcome reads Active when any of the compound\'s rows for it is Active, so an Inactive assay has no Active, Probe, or Inconclusive row for that target. A multi-target assay counts by its first target only.',
       ),
     results: z
       .array(
@@ -285,7 +329,7 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
             outcome: z
               .string()
               .describe(
-                "Activity outcome against the reported target — the one a target filter matched, else the assay's first: Active, Inactive, Inconclusive, Unspecified.",
+                "Activity outcome against the reported target — the one a target filter matched, else the assay's first: Active, Inactive, Inconclusive, Unspecified. Read over every row the assay holds for the compound against that target: Active when any row is Active, otherwise the first of Probe, Inconclusive, Inactive, Unspecified that a row records.",
               ),
             targetAccession: z
               .string()
@@ -339,6 +383,16 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       .describe(
         "Target identifiers matched, when a target filter is set: those passed plus every Gene ID and accession the compound's assay table pairs with them. When the two inputs name different targets, only the two inputs.",
       ),
+    aidFilter: z
+      .array(z.number())
+      .optional()
+      .describe('AIDs the aid filter applied, when aid is set: each once, in input order.'),
+    aidsNotInProfile: z
+      .array(z.number())
+      .optional()
+      .describe(
+        "Listed AIDs with no row in this compound's assay summary, in input order: PubChem records no result for the compound under them, apart from an AID the other filters removed. Omitted when every listed AID has one.",
+      ),
     assayTypeFilter: z
       .string()
       .optional()
@@ -358,7 +412,7 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
     filteredCount: z
       .number()
       .describe(
-        'Exact number of assays matching the outcome, target, assay-type, and activity-name filters, across all pages.',
+        'Exact number of assays matching the outcome, target, AID, assay-type, and activity-name filters, across all pages.',
       ),
     returnedCount: z.number().describe('Assays returned on this page.'),
     offset: z.number().describe('Zero-based index of the first assay returned.'),
@@ -390,6 +444,13 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
     // an agent can pass back as activityName.
     activityNameFilter: {
       render: (names: string[]) => `**activityNameFilter:** ${literalData(JSON.stringify(names))}`,
+    },
+    // AID lists as JSON arrays an agent can pass back as aid.
+    aidFilter: {
+      render: (aids: number[]) => `**aidFilter:** ${literalData(JSON.stringify(aids))}`,
+    },
+    aidsNotInProfile: {
+      render: (aids: number[]) => `**aidsNotInProfile:** ${literalData(JSON.stringify(aids))}`,
     },
     notice: { render: renderNotice },
   },
@@ -424,19 +485,26 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
     const activeCount = allRows.filter((r) => r.outcome === 'Active').length;
     const inactiveCount = allRows.filter((r) => r.outcome === 'Inactive').length;
 
-    // Filter by target, then by outcome, then by assay type, then by activity name — pure
-    // filters on rows already in hand. The target filter expands each identifier through the
-    // pairs the compound's own table records, matches any target an assay names, and reports
-    // the matching one; the outcome and activity-name filters then read the reported target.
+    // Filter by AID, then by target, outcome, assay type, and activity name — pure filters on
+    // rows already in hand. The target filter expands each identifier through the pairs the
+    // compound's own table records, matches any target an assay names, and reports the matching
+    // one; the outcome and activity-name filters then read the reported target.
+    const aidFilter = [...new Set(input.aid ?? [])];
+    const profileAids = new Set(allRows.map((r) => r.aid));
+    const aidsNotInProfile = aidFilter.filter((aid) => !profileAids.has(aid));
     const targetAccession = input.targetAccession
       ? normalizeProteinAccession(input.targetAccession)
       : undefined;
     const target = resolveTargetFilter(input.targetGeneId, targetAccession, targetGroups);
     let filtered = allRows;
+    if (aidFilter.length > 0) {
+      const listed = new Set(aidFilter);
+      filtered = filtered.filter((r) => listed.has(r.aid));
+    }
     if (target.kind === 'conflict') {
       filtered = [];
     } else if (target.kind === 'match') {
-      filtered = allRows.flatMap((r) => reportMatchingTarget(r, target) ?? []);
+      filtered = filtered.flatMap((r) => reportMatchingTarget(r, target) ?? []);
     }
     if (input.outcomeFilter === 'active') {
       filtered = filtered.filter((r) => r.outcome === 'Active');
@@ -453,13 +521,15 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
     const outcomeSet = input.outcomeFilter !== 'all';
     // The filters that narrowed the rows before the name filter, as a notice names them.
     const filters = [
+      ...(aidFilter.length > 0 ? [describeAidFilter(aidFilter)] : []),
       ...(target.kind === 'match'
         ? [`the target filter (${describeTargetIds(target.geneIds, target.accessions, clipEcho)})`]
         : []),
       ...(outcomeSet ? [`outcomeFilter="${input.outcomeFilter}"`] : []),
       ...(assayTypeFilter ? [`assayType="${assayTypeFilter}"`] : []),
     ];
-    // What the outcome, target, and assay-type filters kept, before the name filter narrows it.
+    // What the AID, outcome, target, and assay-type filters kept, before the name filter narrows
+    // it.
     const keptByOtherFilters = filtered;
     if (activityNames.size > 0) {
       filtered = filtered.flatMap((r) => keepNamedValues(r, activityNames) ?? []);
@@ -490,50 +560,53 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       offset: input.offset,
     });
     if (targetLabel) ctx.enrich({ targetFilter: targetLabel });
+    if (aidFilter.length > 0) ctx.enrich({ aidFilter });
+    if (aidsNotInProfile.length > 0) ctx.enrich({ aidsNotInProfile });
     if (assayTypeFilter) ctx.enrich({ assayTypeFilter });
     if (activityNames.size > 0) ctx.enrich({ activityNameFilter: [...activityNames.values()] });
     if (input.sort === 'potency') ctx.enrich({ sort: input.sort });
     if (hasMore) ctx.enrich({ nextOffset });
     if (capped.length > 0) ctx.enrich({ cappedInputs: capped });
+
+    // No listed AID in the profile explains an empty page on its own: it joins the no-data and
+    // conflicting-target notices, and stands in for the none-match one.
+    const noneListed =
+      aidFilter.length > 0 && aidsNotInProfile.length === aidFilter.length
+        ? `${aidFilter.length === 1 ? `AID ${aidFilter[0]} has no result` : `None of the ${aidFilter.length} AIDs in aid has a result`} for CID ${input.cid} in PubChem's assay summary. PubChem files a result under the CID of the substance the assay tested, which may be this compound's parent or a salt form: pubchem_search_compounds with searchType "assay", the AID as aid, and activeOnly false lists the CIDs an assay tested.`
+        : undefined;
+    let notice: string | undefined;
     if (allRows.length === 0) {
-      ctx.enrich.notice(
-        `No bioactivity data found for CID ${input.cid}. The compound may be uncharacterized, or verify the CID with pubchem_search_compounds.`,
-      );
+      notice = `No bioactivity data found for CID ${input.cid}. The compound may be uncharacterized, or verify the CID with pubchem_search_compounds.`;
     } else if (target.kind === 'conflict') {
-      ctx.enrich.notice(
-        `targetGeneId ${input.targetGeneId} and targetAccession ${targetAccession} name different targets in CID ${input.cid}'s assays: GeneID ${input.targetGeneId} belongs to [${describeTargetIds(target.geneGroup.geneIds, target.geneGroup.accessions)}], accession ${targetAccession} belongs to [${describeTargetIds(target.accessionGroup.geneIds, target.accessionGroup.accessions)}]. Pass one of the two, or call once per target.`,
-      );
+      notice = `targetGeneId ${input.targetGeneId} and targetAccession ${targetAccession} name different targets in CID ${input.cid}'s assays: GeneID ${input.targetGeneId} belongs to [${describeTargetIds(target.geneGroup.geneIds, target.geneGroup.accessions)}], accession ${targetAccession} belongs to [${describeTargetIds(target.accessionGroup.geneIds, target.accessionGroup.accessions)}]. Pass one of the two, or call once per target.`;
     } else if (keptByOtherFilters.length === 0) {
-      const recovery =
-        target.kind === 'match'
-          ? "Verify the target identifier appears in this compound's assays, or widen the filter."
-          : assayTypeFilter
-            ? `Widen or omit assayType${outcomeSet ? ', or use outcomeFilter="all",' : ''} to see them.`
-            : 'Use outcomeFilter="all" to see them.';
-      const [first, ...rest] = filters;
-      ctx.enrich.notice(
-        `CID ${input.cid} has ${allRows.length} assay(s) but none match ${first}${rest.length > 0 ? ` with ${rest.join(' and ')}` : ''}. ${recovery}`,
-      );
+      if (!noneListed) {
+        const recovery =
+          target.kind === 'match'
+            ? "Verify the target identifier appears in this compound's assays, or widen the filter."
+            : assayTypeFilter
+              ? `Widen or omit assayType${outcomeSet ? ', or use outcomeFilter="all",' : ''} to see them.`
+              : 'Use outcomeFilter="all" to see them.';
+        const [first, ...rest] = filters;
+        notice = `CID ${input.cid} has ${allRows.length} assay(s) but none match ${first}${rest.length > 0 ? ` with ${rest.join(' and ')}` : ''}. ${recovery}`;
+      }
     } else if (filtered.length === 0) {
       // The name filter removed every assay the others kept: name what those assays carry, the
       // only way a caller learns a table's spelling of a measurement.
       const asked = [...activityNames.values()].map((n) => `"${clipEcho(n)}"`).join(' or ');
-      const carried = [
-        ...new Set(
-          keptByOtherFilters.flatMap((r) => r.activityValues.flatMap((v) => v.name?.trim() || [])),
-        ),
-      ].sort(compareNames);
+      const values = keptByOtherFilters.flatMap((r) => r.activityValues);
+      const carried = [...new Set(values.flatMap((v) => matchableName(v)?.trim() || []))].sort(
+        compareNames,
+      );
       const recovery =
         carried.length > 0
           ? `Activity names on those assays: ${carried.join(', ')}. Pass one of them in activityName.`
-          : 'Those assays report no named activity values; omit activityName to see them.';
-      ctx.enrich.notice(
-        `CID ${input.cid} has ${keptByOtherFilters.length} assay(s)${filters.length > 0 ? ' matching the other filters' : ''} but none reports an activity value named ${asked} against its reported target. ${recovery}`,
-      );
+          : values.some((v) => v.name?.trim())
+            ? "Their named values come only from rows whose outcome differs from the assay's (marked with that outcome), which activityName never matches; omit activityName to see them."
+            : 'Those assays report no named activity values; omit activityName to see them.';
+      notice = `CID ${input.cid} has ${keptByOtherFilters.length} assay(s)${filters.length > 0 ? ' matching the other filters' : ''} but none reports an activity value named ${asked} against its reported target. ${recovery}`;
     } else if (results.length === 0) {
-      ctx.enrich.notice(
-        `offset ${input.offset} is past the ${filtered.length} assay(s) matching the filter. Pass an offset below ${filtered.length}.`,
-      );
+      notice = `offset ${input.offset} is past the ${filtered.length} assay(s) matching the filter. Pass an offset below ${filtered.length}.`;
     } else if (hasMore) {
       ctx.enrich.truncated({
         shown: results.length,
@@ -541,6 +614,9 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
         guidance: `Showing assays ${input.offset + 1}-${nextOffset} of ${filtered.length}. Pass offset=${nextOffset} for the next page.`,
       });
     }
+    // One call: a notice is last-wins.
+    const notices = [notice, noneListed].filter((n) => n !== undefined);
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     return {
       cid: input.cid,
@@ -576,7 +652,8 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       for (const av of values) {
         const label = av.name === undefined ? 'Value' : escapeMarkdownInline(av.name);
         const unit = av.unit ? ` ${escapeMarkdownInline(av.unit)}` : '';
-        lines.push(`${indent}${label}: ${av.value}${unit}`);
+        const rowOutcome = av.outcome === undefined ? '' : ` (${escapeMarkdownInline(av.outcome)})`;
+        lines.push(`${indent}${label}: ${av.value}${unit}${rowOutcome}`);
       }
     };
 

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
 import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
+import { readFixture } from '../../../helpers/fixtures.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -67,12 +68,35 @@ function fault(status: number, message: string): Response {
   return Response.json({ Fault: { Code: 'PUGREST.Fault', Message: message } }, { status });
 }
 
+/** PUG View's Status record for each AID it still holds a record of: AID 369 as live PubChem
+ * serves it, revoked, though PUG REST answers it "No live AIDs" like an AID never issued. */
+const STATUS_RECORDS = new Map([['369', readFixture('pug-view-bioassay-status-369.json')]]);
+
+/** PUG View's live answer for an AID it has no record of (AIDs 2, 99999999, 2147483647). */
+const noStatusRecord = () =>
+  Response.json(
+    {
+      Fault: {
+        Code: 'PUGVIEW.NotFound',
+        Message: 'Fail to get version.revision, make sure your AID is valid in PubChem',
+      },
+    },
+    { status: 404 },
+  );
+
 /** Answers summary requests the way PubChem does: the ID segment is a comma list (`,` or
  * `%2C`), leading zeros resolve, a non-digit numeric piece is HTTP 400, and an all-unknown
- * list is HTTP 404. */
+ * list is HTTP 404. Answers an assay Status read from {@link STATUS_RECORDS}, else 404. */
 const pubchemSummaries: typeof fetch = async (input) => {
   const url = new URL(String(input));
   if (url.hostname !== 'pubchem.ncbi.nlm.nih.gov') throw new Error('unmocked fetch');
+  const status = /^\/rest\/pug_view\/data\/bioassay\/(\d+)\/JSON$/.exec(url.pathname);
+  if (status && url.searchParams.get('heading') === 'Status') {
+    const record = STATUS_RECORDS.get(status[1] ?? '');
+    return record
+      ? new Response(record, { headers: { 'Content-Type': 'application/json' } })
+      : noStatusRecord();
+  }
   for (const route of Object.values(ROUTES)) {
     const match = route.segment.exec(url.pathname);
     if (!match) continue;
@@ -386,8 +410,11 @@ describe('pubchem_get_summary numeric identifiers above 2147483647 (#74)', () =>
       });
 
       expect(rowsOf(result)).toEqual([{ identifier: 2147483647, found: false }]);
-      expect(requestedPaths()).toHaveLength(1);
       expect(requestedPaths()[0]).toContain('/2147483647/summary/JSON');
+      // A missing AID also gets its one status read, which PubChem answers 404 for this AID.
+      expect(requestedPaths().slice(1)).toEqual(
+        entityType === 'assay' ? ['/rest/pug_view/data/bioassay/2147483647/JSON'] : [],
+      );
     },
   );
 
@@ -487,7 +514,14 @@ describe('pubchem_get_summary over-cap split (#66 with the per-call cap of 10)',
       unprocessed: ['2010', '2011', '2012'],
       requestedCount: 13,
     });
-    expect(fetchMock).toHaveBeenCalledTimes(10);
+    // One summary request per served piece; none of the 10 AIDs is found, so each also gets its
+    // one status read, and the 3 unprocessed pieces get neither.
+    const paths = requestedPaths();
+    expect(paths.filter((p) => p.endsWith('/summary/JSON'))).toHaveLength(10);
+    expect(paths.filter((p) => p.startsWith('/rest/pug_view/'))).toEqual(
+      pieces.slice(0, 10).map((aid) => `/rest/pug_view/data/bioassay/${aid}/JSON`),
+    );
+    expect(paths).toHaveLength(20);
     // The cap is disclosed once, in cappedInputs (#70), in the wording every capped tool uses.
     expect(result.structuredContent).toMatchObject({
       cappedInputs: [{ input: 'identifiers', requested: 13, served: 10, unprocessed: 3 }],
@@ -645,6 +679,148 @@ describe('pubchem_get_summary frames caller text in content[]', () => {
     });
 
     expect(textOf(result)).toContain('**Identifier found:** `P00533`\n');
+  });
+});
+
+describe('pubchem_get_summary assay record status through the real client (#106)', () => {
+  const VERIFY =
+    'Verify the ID type matches entityType="assay" (assay: AID, gene: Gene ID, protein: UniProt accession, taxonomy: Tax ID).';
+  type StatusRow = Row & { status?: string };
+  const statusRows = (result: Result) =>
+    (result.structuredContent as { summaries: StatusRow[] }).summaries.map(
+      ({ identifier, found, status }) =>
+        status === undefined ? { identifier, found } : { identifier, found, status },
+    );
+  const noticeOf = (result: Result) => (result.structuredContent as { notice?: string }).notice;
+
+  /** PubChem's summaries and Status records, with the Status read itself answered by `status`. */
+  const withStatusRead =
+    (status: typeof fetch): typeof fetch =>
+    (input, init) =>
+      new URL(String(input)).pathname.startsWith('/rest/pug_view/')
+        ? status(input, init)
+        : pubchemSummaries(input, init);
+
+  /** A fetch PubChem never answers: rejects with the signal's reason once it aborts. */
+  const hangUntilAborted: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+
+  it('[369, 2] → 369 found: false with status "Revoked" and its record title; 2 keeps the verify sentence (1 of 2)', async () => {
+    fetchMock.mockImplementation(pubchemSummaries);
+
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: ['369', '2'],
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(statusRows(result)).toEqual([
+      { identifier: 369, found: false, status: 'Revoked' },
+      { identifier: 2, found: false },
+    ]);
+    // The title PUG View's Status record carries, read from the same response.
+    const title = 'Literature data for small-molecule inhibitors of Avian Sarcoma Virus Src.';
+    const summaries = (result.structuredContent as { summaries: Array<{ data?: unknown }> })
+      .summaries;
+    expect(summaries.map((s) => s.data)).toStrictEqual([{ name: title }, undefined]);
+    expect(noticeOf(result)).toBe(
+      `PubChem has no live assay with AID 369 (record status "Revoked", record name "${title}"). If the record name points to a biological target, search pubchem_search_assays for that target by gene symbol or protein name. 1 of 2 assay identifier(s) not found. ${VERIFY}`,
+    );
+    const text = textOf(result);
+    expect(text).toContain(
+      `**Identifier not found:** 369\n  Record status: Revoked\n  Name: ${title}\n`,
+    );
+    expect(readBlockquotes(text).at(-1)).toBe(noticeOf(result));
+    // Both summaries first, then one Status read per missing AID.
+    expect(requestedUrls()).toEqual([
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/369/summary/JSON',
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/2/summary/JSON',
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/bioassay/369/JSON?heading=Status',
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/bioassay/2/JSON?heading=Status',
+    ]);
+  });
+
+  it('sends no Status read for a found AID or an invalid piece', async () => {
+    fetchMock.mockImplementation(pubchemSummaries);
+
+    await runToolContract(getSummary, { entityType: 'assay', identifiers: ['1000', 'AID369'] });
+
+    expect(requestedPaths()).toEqual(['/rest/pug/assay/aid/1000/summary/JSON']);
+  });
+
+  it('a Status read answered 503 leaves status absent, says so, and is not retried', async () => {
+    fetchMock.mockImplementation(withStatusRead(async () => new Response('busy', { status: 503 })));
+
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: ['369', '1000'],
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(statusRows(result)).toEqual([
+      { identifier: 369, found: false },
+      { identifier: 1000, found: true },
+    ]);
+    expect(noticeOf(result)).toBe(
+      `1 of 2 assay identifier(s) not found. ${VERIFY} PubChem's record status could not be read for AID 369, so it may be revoked rather than never issued.`,
+    );
+    expect(requestedPaths().filter((p) => p.startsWith('/rest/pug_view/'))).toHaveLength(1);
+  });
+
+  it('a Status read that never answers ends at its 8 s cap and the call answers without it', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(withStatusRead(hangUntilAborted));
+      let settled = false;
+      const call = runToolContract(getSummary, { entityType: 'assay', identifiers: ['369'] });
+      void call.then(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(7_900);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(settled).toBe(true);
+
+      // A degraded success, never the call's Timeout: the row is there without a status.
+      const result = await call;
+      expect(result.isError).toBeFalsy();
+      expect(statusRows(result)).toEqual([{ identifier: 369, found: false }]);
+      expect(noticeOf(result)).toContain(
+        "PubChem's record status could not be read for AID 369, so it may be revoked rather than never issued.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a caller cancelling during the Status read ends the call as RequestCancelled', async () => {
+    fetchMock.mockImplementation(withStatusRead(hangUntilAborted));
+    const controller = new AbortController();
+    let settled = false;
+    const call = runToolContract(
+      getSummary,
+      { entityType: 'assay', identifiers: ['369'] },
+      { context: { signal: controller.signal } },
+    );
+    void call.then(() => {
+      settled = true;
+    });
+    // Abort once the Status read is in flight (or once the call has already answered).
+    while (!settled && !requestedPaths().some((p) => p.startsWith('/rest/pug_view/'))) {
+      await new Promise((r) => setImmediate(r));
+    }
+    controller.abort('the caller went away');
+
+    const result = await call;
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as { error: { code: number; message: string } };
+    expect(error.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    // The client's own cancellation, rethrown — a degraded return would carry the signal's reason.
+    expect(error.message).toBe('PubChem request cancelled by the caller.');
   });
 });
 

@@ -10,6 +10,12 @@ export interface CidListResponse {
   IdentifierList: { CID: number[] };
 }
 
+/** Substance IDs per compound (`/compound/cid/{cids}/sids`), one row per CID in request order.
+ * A non-live CID — one no live substance links to any more — is listed with no `SID`. */
+export interface SidListResponse {
+  InformationList: { Information: Array<{ CID: number; SID?: number[] }> };
+}
+
 /** Async search response — PubChem returns a ListKey when results aren't ready yet */
 export interface ListKeyResponse {
   Waiting: { ListKey: string };
@@ -94,6 +100,8 @@ export interface PugViewResponse {
   Record: {
     RecordType: string;
     RecordNumber: number;
+    /** The record's name, e.g. an assay's title. */
+    RecordTitle?: string;
     Section?: PugViewSection[];
     Reference?: Array<{
       ReferenceNumber: number;
@@ -220,9 +228,14 @@ export type SafetyLookup =
   | { status: 'no_ghs_data' }
   | { status: 'cid_not_found' };
 
-/** A quantitative measurement from one assay-summary row. */
+/** A quantitative measurement from the assay-summary rows of one assay and target. One the
+ * target's rows share is listed once. */
 export interface ActivityValue {
   name?: string;
+  /** The outcome of the rows this value came from, set only when none of them has the outcome
+   * of the assay-target group the value is listed under (#107); with several, the one they
+   * settle on. Such a value is never that group's most potent active value. */
+  outcome?: string;
   unit?: string;
   value: number;
 }
@@ -233,6 +246,7 @@ export interface AssayTargetActivity {
   accession?: string;
   activityValues: ActivityValue[];
   geneId?: number;
+  /** Settled over every row of the AID naming this target, as {@link BioactivityRow.outcome}. */
   outcome: string;
 }
 
@@ -248,6 +262,10 @@ export interface BioactivityRow {
    * omitted when blank. */
   assayType?: string;
   otherTargets?: AssayTargetActivity[];
+  /** Settled over every row of the AID naming the reported target — one per substance tested
+   * and measurement: Active when any row is (PubChem's rule for a compound's active assays),
+   * else the most decisive of Probe, Inconclusive, Inactive, Unspecified, any other value, and
+   * blank, the first in table order among equals. */
   outcome: string;
   /** Distinct PubMed IDs across the AID's rows, highest (newest) first; omitted when none. */
   pmids?: number[];
@@ -260,6 +278,16 @@ export interface BioactivityRow {
 export interface TargetGroup {
   accessions: string[];
   geneIds: number[];
+}
+
+/** An assay record as PUG View lists it, which it does for an AID PUG REST holds no live summary
+ * for, such as a revoked one. */
+export interface AssayRecordStatus {
+  /** The record's title, the one description PubChem keeps for a revoked assay; absent when
+   * PubChem sends none or a blank one. */
+  name?: string;
+  /** The record status as PubChem writes it: "Live", "Revoked", or another such as on hold. */
+  status: string;
 }
 
 /** A compound's parsed assay summary. */
@@ -281,7 +309,8 @@ export interface InteractionEntry {
   partner?: string;
   /** Originating source (e.g. "DrugBank", "PubChem BioAssay"). */
   source: string;
-  /** The interaction statement; for a target, its assay counts and most potent active value. */
+  /** The interaction statement; for a target, its assay counts and most potent active value, or
+   * its lowest active value outside the potency measurements when it has none. */
   text: string;
 }
 

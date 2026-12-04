@@ -6,6 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
+import { POTENCY_MEASUREMENTS } from '@/services/pubchem/target-rollup.js';
 import { MAX_CID } from '@/services/pubchem/types.js';
 import {
   type CappedInput,
@@ -21,8 +22,7 @@ const MAX_ENTRIES_CAP = 50;
 
 export const getCompoundInteractions = tool('pubchem_get_compound_interactions', {
   title: 'Get Compound Interactions',
-  description:
-    "Get a compound's interaction data: drug-food interactions, and the molecular targets its bioassays name — one entry per target as kinds defines it, with its assay counts by outcome and most potent active value, Active targets first, most potent first. Each entry carries its originating source. Results are paged per kind, with the record total and the next offset reported for each. Drug-food coverage is richest for approved drugs; target covers any compound PubChem has assay data for, and pubchem_get_bioactivity lists one target's assays when given the entry's GeneID or accession. Drug-drug interactions (DrugBank) are unavailable while PubChem's SDQ service refuses automated requests: an explicit drug-drug request is reported in failedKinds while the other kinds still return.",
+  description: `Get a compound's interaction data: drug-food interactions, and the molecular targets its bioassays name — one entry per target as kinds defines it, with its assay counts by outcome and its most potent active value among the potency measurements (${POTENCY_MEASUREMENTS.join(', ')}): Active targets with such a value first, most potent first, then the other Active targets, then the rest. Each entry carries its originating source. Results are paged per kind, with the record total and the next offset reported for each. Drug-food coverage is richest for approved drugs; target covers any compound PubChem has assay data for, and pubchem_get_bioactivity lists one target's assays when given the entry's GeneID or accession. Drug-drug interactions (DrugBank) are unavailable while PubChem's SDQ service refuses automated requests: an explicit drug-drug request is reported in failedKinds while the other kinds still return.`,
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -86,7 +86,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
             text: z
               .string()
               .describe(
-                'The interaction statement. For a target: the assays naming it by outcome and its most potent Active value with that AID, in µM.',
+                `The interaction statement. For a target: the assays naming it by outcome, then its most potent active value with that AID, in µM — the lowest value from an Active row among the potency measurements (${POTENCY_MEASUREMENTS.join(', ')}; names matched whole, in any case). A target whose Active rows carry none of these names its lowest active value outside the potency measurements instead (a rate constant, a plasma level, an unnamed value), and ranks after every target with a potency value.`,
               ),
           })
           .describe('A single interaction entry.'),

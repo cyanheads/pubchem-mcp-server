@@ -350,6 +350,35 @@ describe('getBioactivity format', () => {
     );
   });
 
+  it('renders a tagged value with the outcome of its rows, on the reported and other targets (#107)', () => {
+    const blocks = getBioactivity.format!({
+      cid: 2662,
+      totalAssays: 1,
+      activeCount: 1,
+      inactiveCount: 0,
+      results: [
+        {
+          ...activeRow,
+          activityValues: [
+            { name: 'AC50', value: 62.323, unit: 'uM' },
+            { name: 'AC50', value: 0.000143155, unit: 'uM', outcome: 'Inactive' },
+          ],
+          otherTargets: [
+            {
+              geneId: 5742,
+              outcome: 'Active',
+              activityValues: [{ value: 3, outcome: 'Inconclusive' }],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect((blocks[0]! as { type: 'text'; text: string }).text).toContain(
+      '  AC50: 62.323 uM\n  AC50: 0.000143155 uM (Inactive)\n  Other target: GeneID:5742 (Active)\n    Value: 3 (Inconclusive)\n',
+    );
+  });
+
   it('formats empty results', () => {
     const blocks = getBioactivity.format!({
       cid: 999,
@@ -387,7 +416,8 @@ describe('getBioactivity format', () => {
 
 // ── Upstream text reads back as structuredContent carries it (#88) ────
 
-/** One multi-target assay row: `label` in every label and unit, `accession` on each target. */
+/** One multi-target assay row: `label` in every label, unit, and outcome — a value's row outcome
+ * (#107) included — and `accession` on each target. */
 const rowHolding = (label: string, accession: string): BioactivityRow => ({
   aid: 1000,
   assayName: label,
@@ -395,9 +425,13 @@ const rowHolding = (label: string, accession: string): BioactivityRow => ({
   outcome: label,
   targetAccession: accession,
   targetGeneId: 5743,
-  activityValues: [{ name: label, value: 0.35, unit: label }],
+  activityValues: [{ name: label, value: 0.35, unit: label, outcome: label }],
   otherTargets: [
-    { accession, outcome: label, activityValues: [{ name: label, value: 100, unit: label }] },
+    {
+      accession,
+      outcome: label,
+      activityValues: [{ name: label, value: 100, unit: label, outcome: label }],
+    },
   ],
 });
 

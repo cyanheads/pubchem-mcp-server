@@ -1,7 +1,8 @@
 /**
  * @fileoverview Tests for the per-target rollup of a compound's assay summary (#78): grouping,
- * outcome counts, the most potent Active value, ordering, and the identifier each target is
- * named by — on erlotinib's real table and on constructed edge cases.
+ * outcome counts, the most potent Active value among the potency measurements (#103), ordering,
+ * and the identifier each target is named by — on erlotinib's real table and on constructed edge
+ * cases.
  * @module tests/services/pubchem/target-rollup
  */
 
@@ -10,11 +11,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PubChemClient } from '@/services/pubchem/pubchem-client.js';
 import {
   identifierLabel,
+  POTENCY_MEASUREMENTS,
   rollUpTargets,
   type TargetRollup,
   targetStatement,
 } from '@/services/pubchem/target-rollup.js';
-import type { AssaySummary, BioactivityRow } from '@/services/pubchem/types.js';
+import type { ActivityValue, AssaySummary, BioactivityRow } from '@/services/pubchem/types.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -80,13 +82,33 @@ describe('rollUpTargets on erlotinib (CID 176870)', () => {
     const tnni3k = targets.find((t) => identifierLabel(t.identifier) === 'accession:Q59H18');
 
     // Q59H18 is in AIDs 435200 and 625097; NP_057062, the group's other accession, in 1433 only.
+    // AID 1433's unnamed 0.57 comes first in the table and ties the Kd; an unnamed value never
+    // counts as a potency, so the Kd of the first AID that reports it stands.
     expect(tnni3k?.groupGeneIdCount).toBe(2);
     expect(targetStatement(tnni3k as TargetRollup)).toBe(
-      'Active in 3 of 3 assays; most potent active: 0.57 uM (AID 1433)',
+      'Active in 3 of 3 assays; most potent active: Kd 0.57 uM (AID 435200)',
     );
     expect(targets.some((t) => identifierLabel(t.identifier) === 'accession:NP_057062')).toBe(
       false,
     );
+  });
+
+  it('ranks only potency measurements, and puts every target without one after those with one', async () => {
+    const targets = await erlotinib();
+    const potencyKeys = new Set(POTENCY_MEASUREMENTS.map((n) => n.toLowerCase()));
+
+    // AID 1433 deposits 64 unnamed Active values against named targets; none sets a rank.
+    for (const t of targets) {
+      if (t.bestActive)
+        expect(potencyKeys.has(t.bestActive.value.name?.toLowerCase() ?? '')).toBe(true);
+    }
+    const lastWithPotency = targets.findLastIndex((t) => t.bestActive);
+    const firstWithout = targets.findIndex((t) => !t.bestActive);
+    expect(lastWithPotency).toBeLessThan(firstWithout);
+    // A target whose Active values are all outside the list names its lowest one instead.
+    expect(
+      targets.filter((t) => targetStatement(t).includes('outside the potency measurements')),
+    ).not.toHaveLength(0);
   });
 });
 
@@ -147,7 +169,7 @@ describe('rollUpTargets ordering and statements', () => {
     );
 
     expect(targetStatement(target as TargetRollup)).toBe(
-      'Active in 1 of 6 assays (Inactive 1, Inconclusive 1, Unspecified 1, no outcome 1, Probe 1); most potent active: 3 (AID 6)',
+      'Active in 1 of 6 assays (Inactive 1, Inconclusive 1, Unspecified 1, no outcome 1, Probe 1); lowest active value outside the potency measurements: 3 (AID 6)',
     );
   });
 
@@ -184,5 +206,169 @@ describe('rollUpTargets ordering and statements', () => {
 
   it('returns no targets for an empty summary', () => {
     expect(rollUpTargets(summary([]))).toEqual([]);
+  });
+
+  it('reports the first AID in table order when two Active values tie', () => {
+    const [target] = rollUpTargets(
+      summary([
+        row(3, 'Active', {
+          targetGeneId: 9,
+          activityValues: [{ name: 'IC50', value: 2, unit: 'uM' }],
+        }),
+        row(7, 'Active', {
+          targetGeneId: 9,
+          activityValues: [{ name: 'IC50', value: 2, unit: 'uM' }],
+        }),
+      ]),
+    );
+
+    expect(target?.bestActive?.aid).toBe(3);
+  });
+});
+
+describe('rollUpTargets ranks by the potency measurements only (#103)', () => {
+  const summary = (rows: BioactivityRow[]): AssaySummary => ({ rows, targetGroups: [] });
+  const value = (name: string | undefined, v: number, extra: Partial<ActivityValue> = {}) => ({
+    ...(name === undefined ? {} : { name }),
+    value: v,
+    unit: 'uM',
+    ...extra,
+  });
+
+  it.each([
+    'Kinact',
+    'Cmax',
+    'Cp',
+    'Vmax',
+    'Km',
+    'Solubility',
+    'INH',
+    'MIC',
+    'pIC50',
+    'IC25',
+    'IC90',
+    'ED50',
+    'IC50 relative',
+    'Active Concentration',
+    // Names whose meaning the summary row can't establish: a pKi row can hold a converted Ki
+    // concentration (haloperidol AID 63251) that only the AID's own table shows, Kb is a binding
+    // constant in some assay types, and K0.5 is a half-saturation constant in enzyme assays.
+    'pKi',
+    'Kb',
+    'K0.5',
+    undefined,
+  ])(
+    'never ranks a target by a %s value, naming it as outside the potency measurements',
+    (name) => {
+      const targets = rollUpTargets(
+        summary([
+          row(1, 'Active', { targetGeneId: 10, activityValues: [value(name, 0.001)] }),
+          row(2, 'Active', { targetGeneId: 20, activityValues: [value('IC50', 5)] }),
+        ]),
+      );
+
+      expect(targets.map((t) => identifierLabel(t.identifier))).toEqual(['GeneID:20', 'GeneID:10']);
+      expect(targets[1]?.bestActive).toBeUndefined();
+      expect(targetStatement(targets[1] as TargetRollup)).toBe(
+        `Active in 1 of 1 assay; lowest active value outside the potency measurements: ${name === undefined ? '' : `${name} `}0.001 uM (AID 1)`,
+      );
+    },
+  );
+
+  it.each([
+    'IC50',
+    'ic50',
+    ' IC50 ',
+    'EC50',
+    'AC50',
+    'Ac50',
+    'GI50',
+    'CC50',
+    'LC50',
+    'Ki',
+    'KI',
+    'Kd',
+    'kd',
+    'Potency',
+    'POTENCY',
+  ])('ranks by a %s value, whole name in any case, over a lower value outside the list', (name) => {
+    const [target] = rollUpTargets(
+      summary([
+        row(1, 'Active', {
+          targetGeneId: 10,
+          activityValues: [value('Kinact', 0.0001), value(undefined, -3), value(name, 7)],
+        }),
+      ]),
+    );
+
+    expect(target?.bestActive).toEqual({ aid: 1, value: value(name, 7) });
+    expect(targetStatement(target as TargetRollup)).toBe(
+      `Active in 1 of 1 assay; most potent active: ${name} 7 uM (AID 1)`,
+    );
+  });
+
+  it('places a target with only outside values among the Active targets without a value, by assay count and label', () => {
+    const targets = rollUpTargets(
+      summary([
+        row(1, 'Active', { targetGeneId: 40, activityValues: [value('Kinact', 0.001)] }),
+        row(2, 'Active', { targetGeneId: 30 }),
+        row(3, 'Active', { targetGeneId: 30 }),
+        row(4, 'Active', { targetGeneId: 50, activityValues: [value('Cmax', 0.0001)] }),
+        row(5, 'Active', { targetGeneId: 60, activityValues: [value('Ki', 50)] }),
+        row(6, 'Inactive', { targetGeneId: 70, activityValues: [value('IC50', 0.00001)] }),
+        row(7, 'Inactive', { targetGeneId: 70 }),
+        row(8, 'Inactive', { targetGeneId: 70 }),
+      ]),
+    );
+
+    // The Kinact and Cmax targets sit by label, not by value; the two-assay target leads them.
+    expect(targets.map((t) => [identifierLabel(t.identifier), targetStatement(t)])).toEqual([
+      ['GeneID:60', 'Active in 1 of 1 assay; most potent active: Ki 50 uM (AID 5)'],
+      ['GeneID:30', 'Active in 2 of 2 assays'],
+      [
+        'GeneID:40',
+        'Active in 1 of 1 assay; lowest active value outside the potency measurements: Kinact 0.001 uM (AID 1)',
+      ],
+      [
+        'GeneID:50',
+        'Active in 1 of 1 assay; lowest active value outside the potency measurements: Cmax 0.0001 uM (AID 4)',
+      ],
+      ['GeneID:70', 'Active in 0 of 3 assays (Inactive 3)'],
+    ]);
+  });
+
+  it('skips a value tagged with its own row’s outcome (#107), on the reported target and on otherTargets', () => {
+    const targets = rollUpTargets(
+      summary([
+        row(1, 'Active', {
+          targetGeneId: 10,
+          activityValues: [value('IC50', 0.001, { outcome: 'Inactive' }), value('IC50', 4)],
+          otherTargets: [
+            {
+              geneId: 20,
+              outcome: 'Active',
+              activityValues: [
+                value('Ki', 0.002, { outcome: 'Inconclusive' }),
+                value('Kinact', 0.3),
+              ],
+            },
+            {
+              geneId: 30,
+              outcome: 'Active',
+              activityValues: [value('Kd', 0.003, { outcome: 'Unspecified' })],
+            },
+          ],
+        }),
+      ]),
+    );
+
+    expect(targets.map((t) => [identifierLabel(t.identifier), targetStatement(t)])).toEqual([
+      ['GeneID:10', 'Active in 1 of 1 assay; most potent active: IC50 4 uM (AID 1)'],
+      [
+        'GeneID:20',
+        'Active in 1 of 1 assay; lowest active value outside the potency measurements: Kinact 0.3 uM (AID 1)',
+      ],
+      ['GeneID:30', 'Active in 1 of 1 assay'],
+    ]);
   });
 });

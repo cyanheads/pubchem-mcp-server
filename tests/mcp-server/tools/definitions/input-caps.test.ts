@@ -19,18 +19,21 @@ import { getCompoundInteractions } from '@/mcp-server/tools/definitions/get-comp
 import { getCompoundSafety } from '@/mcp-server/tools/definitions/get-compound-safety.tool.js';
 import { getCompoundXrefs } from '@/mcp-server/tools/definitions/get-compound-xrefs.tool.js';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
-import { INPUT_CEILING, readCids } from '@/mcp-server/tools/definitions/input-caps.js';
+import { INPUT_CEILING, readIdList } from '@/mcp-server/tools/definitions/input-caps.js';
 import { searchAssays } from '@/mcp-server/tools/definitions/search-assays.tool.js';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { MAX_CID } from '@/services/pubchem/types.js';
 
 const mockClient = {
   getAssayCidPage: vi.fn(),
+  getAssayStatus: vi.fn(),
   getAssaySummary: vi.fn(),
   getClassification: vi.fn(),
   getDescription: vi.fn(),
   getEntitySummary: vi.fn(),
   getInteractions: vi.fn(),
+  getLiveStatus: vi.fn(),
+  getPreferredCids: vi.fn(),
   getProperties: vi.fn(),
   getSafetyData: vi.fn(),
   getSynonyms: vi.fn(),
@@ -52,6 +55,13 @@ beforeEach(() => {
   for (const fn of Object.values(mockClient)) {
     fn.mockRejectedValue(new Error('unmocked client call'));
   }
+  // PubChem's answer for compounds that are all live (#105): each CID live, none replaced.
+  mockClient.getLiveStatus.mockImplementation(
+    async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
+  );
+  mockClient.getPreferredCids.mockResolvedValue(new Map());
+  // A not-found AID's status read: PubChem's answer for an AID it never issued.
+  mockClient.getAssayStatus.mockResolvedValue(null);
 });
 
 type Result = Awaited<ReturnType<typeof runToolContract>>;
@@ -619,7 +629,7 @@ describe('pubchem_search_compounds identifiers (cap 25)', () => {
       '**Unprocessed (1, past the per-call cap):** \n```\nx*y\n# HEADING\n```\n',
     );
     expect(text).toContain('Unresolved identifiers (1): `**none**`');
-    expect(text).toContain('7 (`a*b`)');
+    expect(text).toContain('7 (live) (`a*b`)');
     // The format block carries no escapes; the notice trailer after it is escaped prose.
     expect((result.content[0] as { text: string }).text).not.toContain('\\');
   });
@@ -680,7 +690,7 @@ describe('pubchem_get_summary identifiers (cap 10)', () => {
 
 // ── cids reader (#91) ────────────────────────────────────────────────────────
 
-describe('readCids', () => {
+describe('readIdList', () => {
   it.each<[string, unknown, unknown]>([
     ['a lone integer', 2519, [2519]],
     ['a lone numeric string', '2519', [2519]],
@@ -709,12 +719,12 @@ describe('readCids', () => {
     ['a nested list, its inner list unread', ['2519', ['702'], [703]], [2519, ['702'], [703]]],
     ['nested non-list values', [{ cid: 1 }, null, true], [{ cid: 1 }, null, true]],
   ])('reads %s', (_label, value, read) => {
-    expect(readCids(value)).toEqual(read);
+    expect(readIdList(value)).toEqual(read);
   });
 
   /** The `cids` field both batch tools declare, with the reader in front. */
   const cidsField = z.preprocess(
-    readCids,
+    readIdList,
     z.array(z.number().int().min(1).max(MAX_CID)).min(1).max(INPUT_CEILING),
   );
 
