@@ -131,15 +131,8 @@ describe('compoundResource reports a non-live CID and its preferred CID (#105)',
 
     const notice =
       'PubChem did not return whether CID 10 is live, so it carries no live field; retry the call to read it.';
+    // Strict: a live key holding undefined fails it, so the serialized read carries no live.
     expect(result).toStrictEqual({
-      cid: 10,
-      properties: { MolecularFormula: 'C20H23N7O7' },
-      notice,
-    });
-    // The text a resources/read carries: the framework's JSON serialization of the result.
-    const text = JSON.stringify(result, null, 2);
-    expect(text).not.toContain('"live"');
-    expect(JSON.parse(text)).toStrictEqual({
       cid: 10,
       properties: { MolecularFormula: 'C20H23N7O7' },
       notice,

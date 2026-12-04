@@ -1523,40 +1523,26 @@ export class PubChemClient {
       else answered.set(cid, answer);
     }
     if (batch.length > 0) {
-      for (const [cid, answer] of await this.readPreferredCids(batch, signal)) {
+      const [url, init] = this.cidBatchLookup(batch, 'cids', '?cids_type=preferred', signal);
+      // Each CID sent with the CID PubChem answers for it, itself included.
+      const pairs = await this.fetchResponse(url, init, async (response) => {
+        const data = JSON.parse(await response.text()) as Partial<CidListResponse>;
+        const answer: unknown = data.IdentifierList?.CID;
+        if (
+          !Array.isArray(answer) ||
+          answer.length !== batch.length ||
+          !answer.every((cid) => Number.isInteger(cid) && cid > 0)
+        ) {
+          throw new Error('the response holds no preferred CID for each CID sent');
+        }
+        return batch.map((cid, i): [number, number] => [cid, answer[i]]);
+      });
+      for (const [cid, answer] of pairs) {
         this.preferredCache.set(cid, answer);
         answered.set(cid, answer);
       }
     }
     return new Map([...answered].filter(([cid, answer]) => answer !== cid));
-  }
-
-  /** The CID PubChem answers for each of `batch` (distinct CIDs), itself included, from one side
-   * lookup. */
-  private async readPreferredCids(
-    batch: number[],
-    signal: AbortSignal | undefined,
-  ): Promise<Map<number, number>> {
-    const [url, init] = this.cidBatchLookup(batch, 'cids', '?cids_type=preferred', signal);
-    const preferred = await this.fetchResponse(url, init, async (response) => {
-      const data = JSON.parse(await response.text()) as Partial<CidListResponse>;
-      const answer: unknown = data.IdentifierList?.CID;
-      if (
-        !Array.isArray(answer) ||
-        answer.length !== batch.length ||
-        !answer.every((cid) => Number.isInteger(cid) && cid > 0)
-      ) {
-        throw new Error('the response holds no preferred CID for each CID sent');
-      }
-      return answer as number[];
-    });
-    // The answer was checked to hold one CID per CID sent, so every CID finds its answer.
-    return new Map(
-      batch.flatMap((cid, i): Array<[number, number]> => {
-        const answer = preferred[i];
-        return answer === undefined ? [] : [[cid, answer]];
-      }),
-    );
   }
 
   async getSynonyms(cid: number, signal?: AbortSignal): Promise<string[]> {

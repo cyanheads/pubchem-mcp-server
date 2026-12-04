@@ -378,7 +378,7 @@ export const getSummary = tool('pubchem_get_summary', {
       const identifier = copyBack(s.identifier);
       if (s.invalid) {
         lines.push(`**Identifier invalid for this entityType, not looked up:** ${identifier}`, '');
-        if (!s.found) continue;
+        continue;
       }
 
       lines.push(`**Identifier ${s.found ? 'found' : 'not found'}:** ${identifier}`);
