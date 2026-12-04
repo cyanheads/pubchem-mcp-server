@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.9.1](changelog/0.9.x/0.9.1.md) — 2026-12-03
+
+Compound details, resources, and identifier search report non-live CIDs with the CID PubChem prefers; revoked assays carry their status and title; target outcomes read every row, and target ranking counts only potency measurements; pubchem_get_bioactivity filters by AID; usage reports are opt-in.
+
 ## [0.9.0](changelog/0.9.x/0.9.0.md) — 2026-11-24 · ⚠️ Breaking
 
 Mass-range search, per-hit Tanimoto scores on similarity search, named 3D conformers, an activity-name filter with potency sort on bioactivity, and the assay comment. Breaking: MeSH classes on compound details are now { name, description } objects.

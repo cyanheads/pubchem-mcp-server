@@ -1,6 +1,6 @@
 # pubchem-mcp-server - Directory Structure
 
-Generated on: 2026-11-24 09:23:10
+Generated on: 2026-12-04 06:43:50
 
 ```text
 pubchem-mcp-server/
@@ -177,11 +177,14 @@ pubchem-mcp-server/
 │   │           └── untrusted-text.ts
 │   ├── services/
 │   │   └── pubchem/
+│   │       ├── compound-status.ts
 │   │       ├── fingerprint.ts
 │   │       ├── pubchem-client.ts
 │   │       ├── sdf-parser.ts
 │   │       ├── target-rollup.ts
+│   │       ├── ttl-cache.ts
 │   │       ├── types.ts
+│   │       ├── unless-failed.ts
 │   │       └── xref-lookup.ts
 │   └── index.ts
 ├── tests/
@@ -191,6 +194,7 @@ pubchem-mcp-server/
 │   │   ├── assaysummary-176870-targets.json
 │   │   ├── assaysummary-2244-cox.json
 │   │   ├── assaysummary-2662-cox2.json
+│   │   ├── assaysummary-2662-pgr-ar.json
 │   │   ├── fastsimilarity-2244-t75.json
 │   │   ├── fingerprint2d-2244-t75.json
 │   │   ├── fingerprint2d-novel-smiles-hits.json
@@ -204,13 +208,17 @@ pubchem-mcp-server/
 │   │   ├── ghs-toplevel-baseline.json
 │   │   ├── pug-rest-xrefs-2244.json
 │   │   ├── pug-view-atc.json
+│   │   ├── pug-view-bioassay-status-1000.json
+│   │   ├── pug-view-bioassay-status-369.json
 │   │   ├── pug-view-cas-ec.json
 │   │   ├── pug-view-mesh.json
 │   │   ├── sdf-2244-conformer-000008C40000000B.sdf
 │   │   └── sdf-2244-default.sdf
 │   ├── helpers/
 │   │   ├── commonmark.ts
+│   │   ├── fake-timer-fetch.ts
 │   │   ├── fixtures.ts
+│   │   ├── pubchem-status.ts
 │   │   └── read-back.ts
 │   ├── mcp-server/
 │   │   ├── resources/
@@ -255,13 +263,16 @@ pubchem-mcp-server/
 │   └── services/
 │       └── pubchem/
 │           ├── fingerprint.test.ts
+│           ├── pubchem-client-assay-status.test.ts
 │           ├── pubchem-client-cancellation.test.ts
 │           ├── pubchem-client-extended.test.ts
 │           ├── pubchem-client-http-status.test.ts
 │           ├── pubchem-client-interactions.test.ts
+│           ├── pubchem-client-liveness.test.ts
 │           ├── pubchem-client.test.ts
 │           ├── sdf-parser.test.ts
 │           ├── target-rollup.test.ts
+│           ├── ttl-cache.test.ts
 │           └── xref-lookup.test.ts
 ├── .dockerignore
 ├── .env.example
