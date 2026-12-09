@@ -1490,6 +1490,9 @@ describe('getCompoundDetails returns patent and literature counts on request (#1
   });
 
   it('keeps non-live CID 130000000, whose counts are all 0, found with each 0 on both surfaces', async () => {
+    // Its status as PubChem gives it: non-live, with no other CID preferred in its place.
+    mockClient.getLiveStatus.mockResolvedValueOnce(new Map([[130000000, false]]));
+
     const result = await runToolContract(getCompoundDetails, {
       cids: [130000000],
       properties: COUNTS,
@@ -1499,7 +1502,7 @@ describe('getCompoundDetails returns patent and literature counts on request (#1
       {
         cid: 130000000,
         found: true,
-        live: true,
+        live: false,
         properties: { PatentCount: 0, PatentFamilyCount: 0, LiteratureCount: 0 },
       },
     ]);
