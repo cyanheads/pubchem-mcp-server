@@ -231,7 +231,7 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       .string()
       .optional()
       .describe(
-        'Filter to assays against this target protein accession (UniProt/RefSeq/GenBank/PDB chain), e.g. "P35354", including assays recorded only under a Gene ID or another accession this compound\'s assay table pairs with it. Uppercased before matching; a PDB chain ID (the "A" in "1ZHH_A") is kept as given. With targetGeneId, both must name the same target — when the table ties them to different targets, nothing matches. Obtain accessions from an assay\'s targets in pubchem_get_summary (entityType "assay"), the accession:X in a pubchem_get_compound_interactions target entry\'s partner, or the targetAccession field of a result here without a target filter.',
+        'Filter to assays against this target protein accession (UniProt/RefSeq/GenBank/PDB chain), e.g. "P35354", including assays recorded only under a Gene ID or another accession this compound\'s assay table pairs with it. Trimmed and uppercased before matching; a PDB chain ID (the "A" in "1ZHH_A") is kept as given. A blank value applies no accession filter. With targetGeneId, both must name the same target — when the table ties them to different targets, nothing matches. Obtain accessions from an assay\'s targets in pubchem_get_summary (entityType "assay"), the accession:X in a pubchem_get_compound_interactions target entry\'s partner, or the targetAccession field of a result here without a target filter.',
       ),
     // A lone AID, as pubchem_search_compounds takes `aid`, reads as a one-AID list.
     aid: z
@@ -265,7 +265,7 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       .min(1)
       .optional()
       .describe(
-        'Keep only assays whose reported target has an activity value with one of these measurement names (e.g. ["IC50"], ["Ki", "Kd"]), and narrow that target\'s activityValues to the matching values; otherTargets are left as they are. Names match whole and regardless of case ("ic50" matches "IC50", not "IC50 relative"); a value with no name, or one carrying its own outcome (from a row whose outcome differs from the target\'s), never matches; blank entries are ignored. Applied after the outcome, target, assay-type, and AID filters, so filteredCount and paging count only the assays it keeps.',
+        'Keep only assays whose reported target has an activity value with one of these measurement names (e.g. ["IC50"], ["Ki", "Kd"]), and narrow that target\'s activityValues to the matching values; otherTargets are left as they are. Names match whole and regardless of case ("ic50" matches "IC50", not "IC50 relative"); a value with no name, or one carrying its own outcome (from a row whose outcome differs from the target\'s), never matches; blank entries are ignored, so a list of only blank entries names no measurement and applies no name filter, which notice reports. Applied after the outcome, target, assay-type, and AID filters, so filteredCount and paging count only the assays it keeps.',
       ),
     sort: z
       .enum(['table', 'potency'])
@@ -435,7 +435,7 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
       .string()
       .optional()
       .describe(
-        'Recovery guidance when the filter yields no results or the compound has no bioactivity data.',
+        'Recovery guidance when the filters yield no results or the compound has no bioactivity data; the targetAccession or activityName input ignored because it held only blanks; and paging guidance when matching assays remain past this page.',
       ),
   },
   enrichmentTrailer: {
@@ -492,8 +492,11 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
     const aidFilter = [...new Set(input.aid ?? [])];
     const profileAids = new Set(allRows.map((r) => r.aid));
     const aidsNotInProfile = aidFilter.filter((aid) => !profileAids.has(aid));
-    const targetAccession = input.targetAccession
-      ? normalizeProteinAccession(input.targetAccession)
+    // Trimmed before normalizing: a leading space defeats its PDB-chain test. A blank value reads
+    // as omitted.
+    const trimmedAccession = input.targetAccession?.trim();
+    const targetAccession = trimmedAccession
+      ? normalizeProteinAccession(trimmedAccession)
       : undefined;
     const target = resolveTargetFilter(input.targetGeneId, targetAccession, targetGroups);
     let filtered = allRows;
@@ -575,6 +578,7 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
         ? `${aidFilter.length === 1 ? `AID ${aidFilter[0]} has no result` : `None of the ${aidFilter.length} AIDs in aid has a result`} for CID ${input.cid} in PubChem's assay summary. PubChem files a result under the CID of the substance the assay tested, which may be this compound's parent or a salt form: pubchem_search_compounds with searchType "assay", the AID as aid, and activeOnly false lists the CIDs an assay tested.`
         : undefined;
     let notice: string | undefined;
+    let paging: string | undefined;
     if (allRows.length === 0) {
       notice = `No bioactivity data found for CID ${input.cid}. The compound may be uncharacterized, or verify the CID with pubchem_search_compounds.`;
     } else if (target.kind === 'conflict') {
@@ -608,15 +612,22 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
     } else if (results.length === 0) {
       notice = `offset ${input.offset} is past the ${filtered.length} assay(s) matching the filter. Pass an offset below ${filtered.length}.`;
     } else if (hasMore) {
-      ctx.enrich.truncated({
-        shown: results.length,
-        cap: pageSize,
-        guidance: `Showing assays ${input.offset + 1}-${nextOffset} of ${filtered.length}. Pass offset=${nextOffset} for the next page.`,
-      });
+      paging = `Showing assays ${input.offset + 1}-${nextOffset} of ${filtered.length}. Pass offset=${nextOffset} for the next page.`;
     }
-    // One call: a notice is last-wins.
-    const notices = [notice, noneListed].filter((n) => n !== undefined);
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+    // A blank filter the caller sent is ignored, and said so. An empty targetAccession is the
+    // unset value form-based clients send for an untouched field, so it stays silent.
+    const ignored = [
+      ...(input.targetAccession && !trimmedAccession
+        ? ['targetAccession holds only whitespace, so no accession filter was applied.']
+        : []),
+      ...(input.activityName && activityNames.size === 0
+        ? ['activityName holds only blank names, so no activity-name filter was applied.']
+        : []),
+    ];
+    // One write: a notice is last-wins, and truncated() writes its guidance there.
+    const text = [notice, noneListed, ...ignored, paging].filter((n) => n !== undefined).join(' ');
+    if (paging) ctx.enrich.truncated({ shown: results.length, cap: pageSize, guidance: text });
+    else if (text) ctx.enrich.notice(text);
 
     return {
       cid: input.cid,

@@ -1441,6 +1441,9 @@ describe('getBioactivity activityName matching and potency order (#102)', () => 
 
     expect(blank.aids).toEqual([1, 2]);
     expect(blank.enrichment.activityNameFilter).toBeUndefined();
+    expect(blank.enrichment.notice).toBe(
+      'activityName holds only blank names, so no activity-name filter was applied.',
+    );
   });
 
   it('says so when the assays the other filters kept carry no named value', async () => {
@@ -1859,5 +1862,156 @@ describe('getBioactivity aid filter (#108)', () => {
 
   it('omits aid when it is absent', () => {
     expect(getBioactivity.input.parse({ cid: 2662 })).not.toHaveProperty('aid');
+  });
+});
+
+describe('getBioactivity trims targetAccession and names a blank filter it ignores (#116)', () => {
+  /** The aspirin COX table holds 128 assays; a page of two leaves the rest to the next call. */
+  const PAGE_1_2_OF_128 = 'Showing assays 1-2 of 128. Pass offset=2 for the next page.';
+  const BLANK_ACCESSION =
+    'targetAccession holds only whitespace, so no accession filter was applied.';
+  const BLANK_NAMES =
+    'activityName holds only blank names, so no activity-name filter was applied.';
+
+  type AspirinResult = {
+    results: Array<{ aid: number }>;
+    filteredCount: number;
+    returnedCount: number;
+    truncated?: boolean;
+    nextOffset?: number;
+    targetFilter?: string;
+    activityNameFilter?: string[];
+    notice?: string;
+  };
+
+  /** One call on the aspirin COX table, through the production parse (input aliases included). */
+  async function onAspirin(input: Record<string, unknown>) {
+    serveAssayTable(aspirinCoxTable);
+    const result = await runToolContract(getBioactivity, { cid: 2244, ...input } as never);
+    return { result, structured: result.structuredContent as AspirinResult };
+  }
+
+  it('reads an empty targetAccession as no filter, with no notice of its own', async () => {
+    const { structured } = await onAspirin({ targetAccession: '', maxResults: 2 });
+
+    expect(structured.filteredCount).toBe(128);
+    expect(structured).not.toHaveProperty('targetFilter');
+    expect(structured.notice).toBe(PAGE_1_2_OF_128);
+  });
+
+  it('applies the non-blank names of a partly blank activityName with no blank-filter notice', async () => {
+    const { structured } = await onCelecoxib({
+      ...COX2_ACTIVE_CONFIRMATORY,
+      activityName: [' IC50 ', '  '],
+      maxResults: 5,
+    });
+
+    expect(structured).toMatchObject({
+      filteredCount: 241,
+      activityNameFilter: ['IC50'],
+      notice: 'Showing assays 1-5 of 241. Pass offset=5 for the next page.',
+    });
+  });
+
+  it.each([
+    ['a UniProt accession', ' P23219 ', 'P23219', 33],
+    ['a lowercase accession padded with a tab and a newline', '\tp23219\n', 'P23219', 33],
+    ['a PDB chain, its chain ID kept as given', ' 1zhh_A ', '1ZHH_A', 1],
+  ])('matches %s with its padding trimmed', async (_label, padded, plain, count) => {
+    const trimmed = await onAspirin({ targetAccession: padded, maxResults: 100 });
+    const unpadded = await onAspirin({ targetAccession: plain, maxResults: 100 });
+
+    expect(trimmed.structured.filteredCount).toBe(count);
+    expect(trimmed.structured.targetFilter).toContain(`accession:${plain}`);
+    expect(trimmed.structured.targetFilter).toBe(unpadded.structured.targetFilter);
+    expect(trimmed.structured.results).toEqual(unpadded.structured.results);
+    expect(trimmed.structured).not.toHaveProperty('notice');
+  });
+
+  it('trims the accession alias the same way', async () => {
+    const { structured } = await onAspirin({ accession: ' p23219 ', maxResults: 100 });
+
+    expect(structured.filteredCount).toBe(33);
+    expect(structured.targetFilter).toContain('accession:P23219');
+    expect(structured.targetFilter).not.toMatch(/accession:\s/);
+  });
+
+  it('reports a padded accession of another target beside targetGeneId as a conflict', async () => {
+    const padded = await onAspirin({ targetGeneId: 5742, targetAccession: ' P35354 ' });
+    const unpadded = await onAspirin({ targetGeneId: 5742, targetAccession: 'P35354' });
+
+    expect(padded.structured.filteredCount).toBe(0);
+    expect(padded.structured.results).toEqual([]);
+    expect(padded.structured.targetFilter).toBe('GeneID:5742 accession:P35354');
+    expect(padded.structured.notice).toContain('name different targets');
+    expect(padded.structured.notice).toBe(unpadded.structured.notice);
+  });
+
+  it('reads a whitespace-only targetAccession as no filter, naming it beside the paging guidance', async () => {
+    const { result, structured } = await onAspirin({ targetAccession: '   ', maxResults: 2 });
+    const notice = `${BLANK_ACCESSION} ${PAGE_1_2_OF_128}`;
+
+    expect(structured).toMatchObject({
+      filteredCount: 128,
+      returnedCount: 2,
+      truncated: true,
+      nextOffset: 2,
+      notice,
+    });
+    expect(structured).not.toHaveProperty('targetFilter');
+    expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+  });
+
+  it('keeps the gene filter and a clean label beside a whitespace-only targetAccession', async () => {
+    const blank = await onAspirin({ targetGeneId: 5742, targetAccession: '  ' });
+    const gene = await onAspirin({ targetGeneId: 5742 });
+
+    expect(blank.structured.filteredCount).toBe(33);
+    expect(blank.structured.results).toEqual(gene.structured.results);
+    expect(blank.structured.targetFilter).toBe(gene.structured.targetFilter);
+    expect(blank.structured.notice).toBe(
+      `${BLANK_ACCESSION} Showing assays 1-20 of 33. Pass offset=20 for the next page.`,
+    );
+  });
+
+  it.each([
+    ['one whitespace entry', ['   ']],
+    ['one empty entry', ['']],
+    ['empty and whitespace entries', ['', ' \t ']],
+  ])(
+    'reads an activityName of %s as no filter under table order, naming it on both surfaces',
+    async (_label, activityName) => {
+      const { result, structured } = await onAspirin({ activityName, maxResults: 2 });
+      const notice = `${BLANK_NAMES} ${PAGE_1_2_OF_128}`;
+
+      expect(structured).toMatchObject({ filteredCount: 128, returnedCount: 2, notice });
+      expect(structured).not.toHaveProperty('activityNameFilter');
+      expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+    },
+  );
+
+  it('names both ignored filters, then the paging guidance', async () => {
+    const { structured } = await onAspirin({
+      targetAccession: ' ',
+      activityName: [' '],
+      maxResults: 2,
+    });
+
+    expect(structured.notice).toBe(`${BLANK_ACCESSION} ${BLANK_NAMES} ${PAGE_1_2_OF_128}`);
+  });
+
+  it('keeps the blank-filter notice beside the notice that explains an empty page', async () => {
+    const { structured } = await onAspirin({ targetAccession: ' ', aid: [999999999] });
+
+    expect(structured.results).toEqual([]);
+    expect(structured.notice).toMatch(/^AID 999999999 has no result for CID 2244 /);
+    expect(structured.notice?.endsWith(` ${BLANK_ACCESSION}`)).toBe(true);
+  });
+
+  it('names a blank filter on a page that ends the matching assays', async () => {
+    const { structured } = await onAspirin({ targetAccession: ' ', aid: [2094] });
+
+    expect(structured).toMatchObject({ filteredCount: 1, notice: BLANK_ACCESSION });
+    expect(structured).not.toHaveProperty('truncated');
   });
 });
