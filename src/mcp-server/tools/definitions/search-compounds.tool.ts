@@ -170,9 +170,8 @@ function emptyCidQueryNotice(
  * CID PubChem has no record of as it answers a non-live one (404 "No SIDs found"), and a search
  * reaches the empty path without the query CID confirmed: PubChem rejects a search on such a CID
  * outright, but one it defers to a ListKey comes back empty. So a non-live read is checked
- * against the CID's record: the request asks for the formula alone, every compound has one, and
- * PubChem answers a CID it has no record for with a row holding only the CID, so such a row is no
- * record and the status is dropped; a check PubChem fails leaves the status unread.
+ * against the CID's record: a row without a formula, which every compound has, is no record, and
+ * the status is dropped; a check PubChem fails leaves the status unread.
  */
 async function confirmQueryCidRecord(
   client: PubChemClient,
@@ -184,7 +183,7 @@ async function confirmQueryCidRecord(
   const rows = await unlessFailed(
     client.getProperties([cid], ['MolecularFormula'], signal, { sideLookup: true }),
   );
-  if (rows?.some((row) => row.CID === cid && Object.keys(row).some((k) => k !== 'CID'))) {
+  if (rows?.some((row) => row.CID === cid && row.MolecularFormula !== undefined)) {
     return read;
   }
   const statuses = new Map(read.statuses);
