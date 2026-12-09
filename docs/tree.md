@@ -1,6 +1,6 @@
 # pubchem-mcp-server - Directory Structure
 
-Generated on: 2026-12-04 06:43:50
+Generated on: 2026-12-09 12:28:17
 
 ```text
 pubchem-mcp-server/
@@ -179,6 +179,7 @@ pubchem-mcp-server/
 │   │   └── pubchem/
 │   │       ├── compound-status.ts
 │   │       ├── fingerprint.ts
+│   │       ├── patent-cooccurrence.ts
 │   │       ├── pubchem-client.ts
 │   │       ├── sdf-parser.ts
 │   │       ├── target-rollup.ts
@@ -206,6 +207,7 @@ pubchem-mcp-server/
 │   │   ├── ghs-702.json
 │   │   ├── ghs-8929.json
 │   │   ├── ghs-toplevel-baseline.json
+│   │   ├── linkdb-2519-patent-chemical.json
 │   │   ├── pug-rest-xrefs-2244.json
 │   │   ├── pug-view-atc.json
 │   │   ├── pug-view-bioassay-status-1000.json
@@ -264,6 +266,7 @@ pubchem-mcp-server/
 │       └── pubchem/
 │           ├── fingerprint.test.ts
 │           ├── pubchem-client-assay-status.test.ts
+│           ├── pubchem-client-assay-types.test.ts
 │           ├── pubchem-client-cancellation.test.ts
 │           ├── pubchem-client-extended.test.ts
 │           ├── pubchem-client-http-status.test.ts

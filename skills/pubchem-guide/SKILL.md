@@ -4,7 +4,7 @@ description: Gates and identifier chains for the pubchem_* tools — salt vs par
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -42,6 +42,8 @@ Hand off to a sibling source when the question needs:
 
 **Protein-name search matches deposited text.** It is not an alias lookup: `cyclooxygenase-2` finds a handful of assays where the symbol finds well over a thousand. Prefer symbol, Gene ID, or accession.
 
+**Route a target's assays by type with `assayType`, not a summary per AID.** `pubchem_search_assays` takes `assayType` (`confirmatory`, `screening`, `summary`, `doseresponse`, combined as a union) and keeps only assays of those types, so "the confirmatory assays for EGFR" is one call instead of `pubchem_get_summary` on every AID. Gate: an assay with no recorded method, or method "other" (common among ChEMBL-deposited assays), is of no type and drops out of every filtered result. Compare `targetTotal` (the target's AIDs before the filter) with `totalFound` before reading the filtered list as the target's coverage: EGFR by gene symbol has 4,627 AIDs and 2,489 confirmatory; the rest are other types or untyped.
+
 **Check an AID before listing its compounds.** A target's AID list includes RNAi screens that tested no compounds, assays on orthologs, and multi-target assays. Read the assay summary's method, targets, and compound count first. For one compound's outcome and values in a named AID, call `pubchem_get_bioactivity` with `cid` and `aid: [AID]`; an AID listed in `aidsNotInProfile` has no result for that CID (check the parent or salt CID).
 
 **Absence is not a finding.** No bioactivity rows, no target entries, `no_ghs_data`, or no drug–food records mean nothing was deposited, not that the compound is inactive, safe, or interaction-free. `cid_not_found` from the safety tool means the identifier is wrong; the bioactivity tool, by contrast, answers a CID with no record exactly as it answers a compound with no assays, so confirm the CID resolved before reading an empty profile. The interactions tool tells a missing CID apart only when drug–food is requested and answers; a target-only or drug–drug-only empty page cannot, and its notice asks you to verify the CID. Drug–drug interactions are not available from this server; route that question to a drug-label source.
@@ -59,5 +61,7 @@ Hand off to a sibling source when the question needs:
 **"Is drug X a Y inhibitor, and how potent?"** Two halves, two tools. Mechanism class: `pubchem_get_compound_details` with classification — FDA mechanisms, MeSH pharmacological classes, and ATC codes answer "is it a COX-2 inhibitor" for drugs those vocabularies cover. Potency: get the Gene ID from the compound's target entries, then filter its bioactivity by that target, the Active outcome, and the confirmatory type, naming the measurement (`IC50`) and sorting by potency with a result cap of 1 for the strongest value (celecoxib against COX-2 gives AID 362870, IC50 0.00052 µM); if that comes back thin, repeat with the UniProt accession.
 
 **"Analogs of X with activity on target T."** A similarity search from X's CID returns each hit with its Tanimoto score, in PubChem's order rather than ranked by score; it includes X itself and lists salts as separate CIDs. A score of 1 means an identical fingerprint, not an identical compound: isotopologues and some positional isomers score 1. Low thresholds can return compounds that share little scaffold with the query, so compare SMILES before calling hits analogs. Then check each analog's bioactivity against T, by Gene ID and by accession.
+
+**"What else is claimed alongside X in patents?"** `pubchem_get_compound_interactions` with `kinds: ["patent-cooccurrence"]` returns PubChem's top-ranked co-mentioned compounds, not all of them, so reaching the end of its pages does not mean no other compound is co-mentioned. Each entry's `partnerCid` feeds the per-CID tools (details, safety, bioactivity). For patent and literature coverage of a batch of CIDs in one call, request `PatentCount`, `PatentFamilyCount`, and `LiteratureCount` in `pubchem_get_compound_details`' `properties`. They are PubChem's own counts and can differ from the `PatentID` and `PubMedID` lists of `pubchem_get_compound_xrefs`; use the lists when you need the documents themselves.
 
 **"Hazards of X."** `pubchem_get_compound_safety`'s merged H-codes are the union of every source, superseded revisions included: acetone's merged list carries NITE-CMC's H305 and H373 beside the EU harmonised H225, H319, and H336. Report the EU harmonised or ECHA aggregate classification when present, and attribute any other code to its source.

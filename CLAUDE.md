@@ -192,10 +192,11 @@ src/
     pubchem/
       compound-status.ts                # Live/non-live status and preferred CID for compounds
       fingerprint.ts                    # Tanimoto similarity over PubChem's 881-bit Fingerprint2D
+      patent-cooccurrence.ts            # link_db patent co-occurrence rows → interaction entries
       pubchem-client.ts                 # PubChem API client (rate limiting, retry, parsing)
       sdf-parser.ts                     # V2000 SDF → atoms and bonds
       target-rollup.ts                  # Assay summary → one summary per molecular target
-      ttl-cache.ts                      # Bounded in-process map whose entries expire (compound status reads)
+      ttl-cache.ts                      # Bounded in-process map whose entries expire (compound status reads, assay-type AID lists)
       types.ts                          # API response types and constants
       unless-failed.ts                  # Degrades a best-effort side lookup to undefined on PubChem failure
       xref-lookup.ts                    # Per-type xref lookup (PUG REST + PUG View CAS/EC), failure isolation
@@ -207,13 +208,13 @@ src/
       get-compound-3d-structure.tool.ts # 3D conformer as parsed JSON or raw SDF
       get-compound-safety.tool.ts       # GHS hazard classification
       get-compound-xrefs.tool.ts        # External database cross-references
-      get-compound-interactions.tool.ts # Drug-food, assay-summary targets, drug-drug (SDQ)
+      get-compound-interactions.tool.ts # Drug-food, assay-summary targets, patent co-occurrence, drug-drug (SDQ)
       get-bioactivity.tool.ts           # Assay results and activity values
       search-assays.tool.ts             # Find assays by biological target
       get-summary.tool.ts               # Entity summaries (assays, genes, proteins, etc.)
       untrusted-text.ts                 # Framing helpers for upstream text and caller echoes in content[]
       identifier-case.ts                # Case normalization for InChIKeys and protein accessions
-      input-caps.ts                     # Per-call caps on ID batches and page sizes, cappedInputs disclosure, cids reader
+      input-caps.ts                     # Per-call caps on ID batches and page sizes, cappedInputs disclosure, cids reader, positive 32-bit ID reader
       property-names.ts                 # properties input element (PubChem's current names read as ours), dedupe
       index.ts                          # Barrel export
     resources/definitions/
