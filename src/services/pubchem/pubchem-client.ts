@@ -20,6 +20,7 @@ import {
   requestContextService,
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
+import { patentCooccurrenceEntries } from './patent-cooccurrence.js';
 import {
   identifierLabel,
   rollUpTargets,
@@ -30,6 +31,7 @@ import { TtlCache } from './ttl-cache.js';
 import type {
   ActivityValue,
   AidListResponse,
+  AssayListType,
   AssayRecordStatus,
   AssaySummary,
   AssaySummaryTableResponse,
@@ -44,9 +46,11 @@ import type {
   GHSSourceClassification,
   HeadingXrefType,
   InteractionEntry,
+  InteractionKind,
   InteractionKindFetch,
   InteractionKindPage,
   InteractionsResult,
+  LinkDbResponse,
   ListKeyResponse,
   MassType,
   PropertyTableResponse,
@@ -62,7 +66,7 @@ import type {
   TargetGroup,
   XrefResponse,
 } from './types.js';
-import { LISTKEY_SIZE_CAP, PROPERTY_NAME_MAP } from './types.js';
+import { ASSAY_LIST_TYPES, LISTKEY_SIZE_CAP, PROPERTY_NAME_MAP } from './types.js';
 
 const isNotFound = (error: unknown): boolean =>
   error instanceof McpError && error.code === JsonRpcErrorCode.NotFound;
@@ -266,6 +270,62 @@ const STATUS_TTL_MS = 60 * 60_000;
 /** Bound on the CIDs whose status the client keeps, per lookup, at about 100 bytes each. */
 const STATUS_CACHE_MAX = 10_000;
 
+/** How long an assay type's AID list stays read (#113). New assays join a list as PubChem
+ * deposits them, so a day-old list can miss the newest few; the confirmatory list runs to
+ * several MB, which no call should download twice in a day. */
+const ASSAY_TYPE_LIST_TTL_MS = 24 * 60 * 60_000;
+
+/** Waits, as one caller, for work several calls share and none of their signals runs: this wait
+ * ends with the caller's cancellation the moment `signal` aborts, or as a `Timeout` when the
+ * call's budget runs out first, and either way the shared work runs on for the callers still
+ * waiting. `start` is not called for a caller already cancelled or out of budget. */
+function awaitShared<T>(start: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal?.aborted) return Promise.reject(cancellation(signal.reason));
+  const budgetLeftMs = callBudgetLeft(signal);
+  const timedOut = () =>
+    timeout('PubChem did not respond in time; the request timed out. Retry shortly.');
+  if (budgetLeftMs <= 0) return Promise.reject(timedOut());
+  const shared = start();
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    };
+    const cancel = () => {
+      stop();
+      reject(cancellation(signal?.reason));
+    };
+    const timer = setTimeout(() => {
+      stop();
+      reject(timedOut());
+    }, budgetLeftMs);
+    signal?.addEventListener('abort', cancel, { once: true });
+    shared.then(
+      (value) => {
+        stop();
+        resolve(value);
+      },
+      (error: unknown) => {
+        stop();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** Whether ascending `list` holds `value`, found by halving. */
+function includesSorted(list: Int32Array, value: number): boolean {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    // mid < hi <= list.length, so the read is in range.
+    if ((list[mid] as number) < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return list[lo] === value;
+}
+
 /** Every non-2xx status. `fetchWithTimeout` logs a status it is not told to expect at `error`,
  * without the route; this client logs the request's final outcome itself, with the URL. */
 const HTTP_ERROR_STATUSES = Array.from({ length: 200 }, (_, i) => 400 + i);
@@ -407,6 +467,9 @@ function isRetryable(error: unknown): boolean {
 
 /** Reason on an SDQ answer that is not SDQ data — a refusal, which a retry does not clear. */
 const SDQ_UNAVAILABLE = 'sdq_unavailable';
+
+/** Reason on a link_db answer that is not co-occurrence data, which a retry does not clear. */
+const LINK_DB_UNAVAILABLE = 'link_db_unavailable';
 
 /** Records a failed PubChem request, with its URL, in the server's own log. The error the
  * caller receives deliberately omits the URL, so this line is the only place an operator can
@@ -1045,12 +1108,22 @@ export class PubChemClient {
   private readonly pugBase = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug';
   private readonly viewBase = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view';
   private readonly sdqBase = 'https://pubchem.ncbi.nlm.nih.gov/sdq/sdqagent.cgi';
+  private readonly linkDbBase = 'https://pubchem.ncbi.nlm.nih.gov/link_db/link_db_server.cgi';
   private readonly rateLimiter = new RateLimiter(5);
   /** Whether each CID is live, as {@link getLiveStatus} last read it. */
   private readonly liveCache = new TtlCache<number, boolean>(STATUS_TTL_MS, STATUS_CACHE_MAX);
   /** The CID PubChem answered for each CID, itself included, as {@link getPreferredCids} last
    * read it. */
   private readonly preferredCache = new TtlCache<number, number>(STATUS_TTL_MS, STATUS_CACHE_MAX);
+  /** Each assay type's AID list, sorted ascending, as {@link downloadTypeList} last read it. The
+   * client is one per process, so every call shares these. */
+  private readonly typeLists = new TtlCache<AssayListType, Int32Array>(
+    ASSAY_TYPE_LIST_TTL_MS,
+    ASSAY_LIST_TYPES.length,
+  );
+  /** The download in flight for each assay type, joined by every call that needs that list
+   * before it lands; dropped when it settles, so a failed download is never kept. */
+  private readonly typeListDownloads = new Map<AssayListType, Promise<Int32Array>>();
 
   // ── Core HTTP ────────────────────────────────────────────────────
 
@@ -1377,27 +1450,18 @@ export class PubChemClient {
     cids: number[],
     properties: string[],
     signal?: AbortSignal,
-    { sideLookup }: { sideLookup?: true } = {},
+    lookup: { sideLookup?: true } = {},
   ): Promise<Array<Record<string, unknown> & { CID: number }>> {
     if (cids.length === 0 || properties.length === 0) return [];
 
-    const propsPath = properties.join(',');
-    const cidStr = cids.join(',');
-    const reach = { signal, ...(sideLookup && { sideLookup }) };
-
-    // POST for large CID lists, GET for small ones
-    const rows =
-      cids.length > 50
-        ? await this.fetchPropertyRows(`${this.pugBase}/compound/cid/property/${propsPath}/JSON`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({ cid: cidStr }).toString(),
-            ...reach,
-          })
-        : await this.fetchPropertyRows(
-            `${this.pugBase}/compound/cid/${cidStr}/property/${propsPath}/JSON`,
-            reach,
-          );
+    const [url, init] = this.cidBatchLookup(
+      cids,
+      `property/${properties.join(',')}`,
+      '',
+      signal,
+      lookup,
+    );
+    const rows = await this.fetchPropertyRows(url, init);
 
     // PubChem returns different field names than the request names for some properties.
     // Normalize so consumers see the names they requested.
@@ -1428,20 +1492,20 @@ export class PubChemClient {
     };
   }
 
-  /** A best-effort side lookup ({@link SIDE_LOOKUP_MS}, no retry) of `operation` over a batch of
-   * CIDs: the CIDs in the path up to 50, POSTed in the body past that, as {@link getProperties}
-   * sends a long list. `query` follows the operation in either form. */
+  /** A request for `operation` over a batch of CIDs: the CIDs in the path up to 50, POSTed in the
+   * body past that, clear of URL length limits. `query` follows the operation in either form.
+   * `sideLookup` runs it as a best-effort side lookup ({@link SIDE_LOOKUP_MS}, no retry); without
+   * it, it is a request of the call's own, on the call's budget with its retry. */
   private cidBatchLookup(
     cids: number[],
     operation: string,
     query: string,
     signal: AbortSignal | undefined,
+    { sideLookup }: { sideLookup?: true } = {},
   ): [string, FetchInit] {
+    const reach = { signal, ...(sideLookup && { sideLookup }) };
     if (cids.length <= 50) {
-      return [
-        `${this.pugBase}/compound/cid/${cids.join(',')}/${operation}/JSON${query}`,
-        { signal, sideLookup: true },
-      ];
+      return [`${this.pugBase}/compound/cid/${cids.join(',')}/${operation}/JSON${query}`, reach];
     }
     return [
       `${this.pugBase}/compound/cid/${operation}/JSON${query}`,
@@ -1449,8 +1513,7 @@ export class PubChemClient {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ cid: cids.join(',') }).toString(),
-        signal,
-        sideLookup: true,
+        ...reach,
       },
     ];
   }
@@ -1473,7 +1536,7 @@ export class PubChemClient {
       else status.set(cid, live);
     }
     if (batch.length === 0) return status;
-    const [url, init] = this.cidBatchLookup(batch, 'sids', '', signal);
+    const [url, init] = this.cidBatchLookup(batch, 'sids', '', signal, { sideLookup: true });
     let rows: SidListResponse['InformationList']['Information'];
     try {
       rows = await this.fetchResponse(url, init, async (response) => {
@@ -1523,7 +1586,9 @@ export class PubChemClient {
       else answered.set(cid, answer);
     }
     if (batch.length > 0) {
-      const [url, init] = this.cidBatchLookup(batch, 'cids', '?cids_type=preferred', signal);
+      const [url, init] = this.cidBatchLookup(batch, 'cids', '?cids_type=preferred', signal, {
+        sideLookup: true,
+      });
       // Each CID sent with the CID PubChem answers for it, itself included.
       const pairs = await this.fetchResponse(url, init, async (response) => {
         const data = JSON.parse(await response.text()) as Partial<CidListResponse>;
@@ -1545,17 +1610,50 @@ export class PubChemClient {
     return new Map([...answered].filter(([cid, answer]) => answer !== cid));
   }
 
-  async getSynonyms(cid: number, signal?: AbortSignal): Promise<string[]> {
+  /** Every synonym PubChem lists for each CID, from one request over the batch (#119), keyed by
+   * the CID each entry of the answer names: an entry for each CID sent that has a synonym.
+   * PubChem answers one entry per CID sent, a CID with no synonym or no record as its CID alone,
+   * and a batch where no CID has a synonym with a 404 "No synonyms found", read as none for any.
+   * Any other 404 fails, as does an answer holding no synonym list. A request of the call's own,
+   * not a side lookup: it draws on the call's budget, with its retry. Each CID is sent once; no
+   * CIDs, no request. */
+  async getSynonyms(cids: number[], signal?: AbortSignal): Promise<Map<number, string[]>> {
+    const synonyms = new Map<number, string[]>();
+    const batch = [...new Set(cids)];
+    if (batch.length === 0) return synonyms;
+    const [url, init] = this.cidBatchLookup(batch, 'synonyms', '', signal);
+    let rows: SynonymResponse['InformationList']['Information'];
     try {
-      const data = await this.fetchJson<SynonymResponse>(
-        `${this.pugBase}/compound/cid/${cid}/synonyms/JSON`,
-        { signal },
-      );
-      return data.InformationList.Information[0]?.Synonym ?? [];
+      rows = await this.fetchResponse(url, init, async (response) => {
+        const data = JSON.parse(await response.text()) as Partial<SynonymResponse>;
+        const information: unknown = data.InformationList?.Information;
+        if (
+          !Array.isArray(information) ||
+          !information.every(
+            (row) =>
+              typeof row === 'object' &&
+              row !== null &&
+              typeof row.CID === 'number' &&
+              (row.Synonym === undefined ||
+                (Array.isArray(row.Synonym) &&
+                  row.Synonym.every((name: unknown) => typeof name === 'string'))),
+          )
+        ) {
+          throw new Error('the response holds no synonym list');
+        }
+        return information as SynonymResponse['InformationList']['Information'];
+      });
     } catch (error) {
-      if (isNotFound(error)) return [];
+      if (isNotFound(error) && faultOf(error)?.includes('No synonyms found for the given CID(s)')) {
+        return synonyms;
+      }
       throw error;
     }
+    const sent = new Set(batch);
+    for (const { CID, Synonym } of rows) {
+      if (sent.has(CID) && Synonym !== undefined && Synonym.length > 0) synonyms.set(CID, Synonym);
+    }
+    return synonyms;
   }
 
   async getImage(
@@ -1598,11 +1696,15 @@ export class PubChemClient {
       /** PubChem sorts numeric IDs as strings ("10027656" before "1003266"), so its order is
        * neither oldest nor newest. Numeric types are sorted before any caller windows them:
        * PubMed IDs descending, a recency proxy since PMIDs are assigned roughly in time order;
-       * the rest ascending. String types (registry numbers, registry IDs, patents) keep PubChem's
-       * order. */
+       * the rest ascending. String types (registry numbers, registry IDs, patents, depositor
+       * names) keep PubChem's order. */
       if (ids.every((id): id is number => typeof id === 'number')) {
         ids.sort(xrefType === 'PubMedID' ? (a, b) => b - a : (a, b) => a - b);
       }
+      /** SourceName holds one depositor name per substance record, in SID order, so a source that
+       * deposited several records repeats. Each name is kept once, where it first appears, exactly
+       * as served (edge whitespace included); the other types arrive without repeats. */
+      if (xrefType === 'SourceName') return [...new Set(ids)];
       return ids;
     } catch (error) {
       if (isNotFound(error)) return [];
@@ -2031,6 +2133,55 @@ export class PubChemClient {
     }
   }
 
+  /** The AIDs of `aids` that PubChem lists under any of `types`, in their order in `aids` (#113).
+   * Each type's list is read once and kept for {@link ASSAY_TYPE_LIST_TTL_MS} for every call; a
+   * call that needs a list already downloading waits for that download under its own `signal` and
+   * budget, and withdrawing leaves the download running for the calls still waiting. */
+  async filterAssaysByType(
+    aids: number[],
+    types: readonly AssayListType[],
+    signal?: AbortSignal,
+  ): Promise<number[]> {
+    const lists = await awaitShared(
+      () => Promise.all(types.map((type) => this.typeList(type))),
+      signal,
+    );
+    return aids.filter((aid) => lists.some((list) => includesSorted(list, aid)));
+  }
+
+  /** One assay type's sorted AID list: the kept copy, the download in flight, or a new download. */
+  private typeList(type: AssayListType): Promise<Int32Array> {
+    const kept = this.typeLists.get(type);
+    if (kept) return Promise.resolve(kept);
+    let download = this.typeListDownloads.get(type);
+    if (!download) {
+      download = this.downloadTypeList(type).finally(() => this.typeListDownloads.delete(type));
+      this.typeListDownloads.set(type, download);
+    }
+    return download;
+  }
+
+  /** Reads every AID PubChem lists for an assay type and keeps it, sorted ascending. Runs as a
+   * call of its own — no caller's signal, a budget of its own — since every call needing the list
+   * waits on this one read. A body that holds no AID list fails as unreadable, and is retried. */
+  private async downloadTypeList(type: AssayListType): Promise<Int32Array> {
+    const list = await this.fetchResponse(
+      `${this.pugBase}/assay/type/${type}/aids/JSON`,
+      { signal: undefined },
+      async (response) => {
+        const aids: unknown = (JSON.parse(await response.text()) as Partial<AidListResponse>)
+          .IdentifierList?.AID;
+        if (!Array.isArray(aids) || !aids.every(Number.isInteger)) {
+          throw new Error('the response holds no AID list');
+        }
+        // PubChem sends a type's list in no particular order; sorted, it is searched by halving.
+        return Int32Array.from(aids).sort();
+      },
+    );
+    this.typeLists.set(type, list);
+    return list;
+  }
+
   /** One page of a CID list PubChem stores behind a ListKey (`list_return=listkey`): `count`
    * CIDs from `offset`, in the list's own order, without moving the rest of it. Every search
    * that answers with a stored list pages through here. No page is requested at or past the
@@ -2198,16 +2349,18 @@ export class PubChemClient {
 
   // ── Interactions ────────────────────────────────────────────────
 
-  /** Fetch drug-drug, drug-food, and/or chemical-target interactions for a compound.
-   * Drug-drug data lives in PubChem's SDQ `drugbankddi` external table; drug-food is inline
-   * PUG View text; target entries are rolled up from the compound's assay summary, one per
-   * molecular target. Each kind reads a window of `maxEntries` entries starting at `offset`
-   * records into that kind's own stream; absent data for a kind contributes an empty page
-   * rather than erroring, and a CID PubChem has no record for marks the drug-food page
-   * `recordMissing`. A cancellation fails the whole call. */
+  /** Fetch drug-drug, drug-food, chemical-target, and/or patent-cooccurrence interactions for a
+   * compound. Drug-drug data lives in PubChem's SDQ `drugbankddi` external table; drug-food is
+   * inline PUG View text; target entries are rolled up from the compound's assay summary, one
+   * per molecular target; patent-cooccurrence entries are the compounds PubChem's Patent
+   * Co-occurrence panel names beside it, read from the panel's link_db service. Each kind reads
+   * a window of `maxEntries` entries starting at `offset` records into that kind's own stream;
+   * absent data for a kind contributes an empty page rather than erroring, and a CID PubChem has
+   * no record for marks the drug-food page `recordMissing`. A failed kind is reported in
+   * `failedKinds` beside the kinds that answered; a cancellation fails the whole call. */
   async getInteractions(
     cid: number,
-    kinds: Array<'drug-drug' | 'drug-food' | 'target'>,
+    kinds: InteractionKind[],
     maxEntries: number,
     offset: number,
     signal?: AbortSignal,
@@ -2246,11 +2399,11 @@ export class PubChemClient {
         });
       } else if (result?.status === 'rejected') {
         const reason = result.reason;
+        const typed = reason instanceof McpError ? reason.data?.reason : undefined;
         failedKinds.push({
           kind,
           message: reason instanceof Error ? reason.message : String(reason),
-          ...(reason instanceof McpError &&
-            reason.data?.reason === SDQ_UNAVAILABLE && { reason: SDQ_UNAVAILABLE }),
+          ...((typed === SDQ_UNAVAILABLE || typed === LINK_DB_UNAVAILABLE) && { reason: typed }),
           // fetchResponse wraps every transport failure in an McpError, so anything else is a
           // parse of a fully read body, which a re-send returns unchanged.
           retryable: reason instanceof McpError && defaultIsTransient(reason),
@@ -2262,7 +2415,7 @@ export class PubChemClient {
 
   private getInteractionsForKind(
     cid: number,
-    kind: 'drug-drug' | 'drug-food' | 'target',
+    kind: InteractionKind,
     maxEntries: number,
     offset: number,
     signal: AbortSignal | undefined,
@@ -2274,6 +2427,8 @@ export class PubChemClient {
         return this.getDrugFoodInteractions(cid, maxEntries, offset, signal);
       case 'target':
         return this.getTargetInteractions(cid, maxEntries, offset, signal);
+      case 'patent-cooccurrence':
+        return this.getPatentCooccurrences(cid, maxEntries, offset, signal);
     }
   }
 
@@ -2568,6 +2723,83 @@ export class PubChemClient {
     if (rowsReturned > 0 || offset === 0) return reportedTotal;
     const { totalCount } = await this.fetchSdq(collection, cid, ['cid'], 1, 0, signal);
     return totalCount;
+  }
+
+  /** The compounds PubChem's Patent Co-occurrence panel names beside `cid` in patents, in the
+   * panel's order, one entry per co-mentioned compound ({@link patentCooccurrenceEntries}).
+   * link_db serves the panel's list whole — its top-ranked neighbors, not every compound
+   * co-mentioned with this one — so a page is a slice of it, and `totalRecords` counts what it
+   * served. */
+  private async getPatentCooccurrences(
+    cid: number,
+    maxEntries: number,
+    offset: number,
+    signal: AbortSignal | undefined,
+  ): Promise<InteractionKindFetch> {
+    const links = await this.fetchPatentNeighbors(cid, signal);
+    const page = links.slice(offset, offset + maxEntries);
+    return {
+      entries: patentCooccurrenceEntries(cid, page),
+      totalRecords: links.length,
+      recordsConsumed: page.length,
+    };
+  }
+
+  /** The `LinkData` rows of link_db's `PatentChemicalChemical` panel for `cid`.
+   *
+   * Read as text and classified here, as {@link fetchSdq} is: `fetchJson` parses inside the
+   * attempt, so a page that is not JSON would be retried as an unreadable body and reach the
+   * caller as "Retry shortly". link_db answers "no links" with a `NotFound` fault at HTTP 200,
+   * alike for a compound without patent co-occurrences and a CID PubChem has no record for: an
+   * empty list. Any other answer that is not link data — a non-2xx the retry policy does not
+   * treat as transient, a non-JSON page, JSON with neither `LinkDataSet` nor `Fault`, a fault
+   * with another code — throws `link_db_unavailable`, not retryable, its message naming none of
+   * the body; the fault code goes to the server log only. A transient failure (5xx, rate limit,
+   * timeout, unreadable body) keeps its own class. */
+  private async fetchPatentNeighbors(
+    cid: number,
+    signal: AbortSignal | undefined,
+  ): Promise<unknown[]> {
+    const url = `${this.linkDbBase}?format=JSON&type=PatentChemicalChemical&operation=GetAllLinks&id_1=${cid}`;
+
+    // A rejection that bypasses fetchResponse's failure logging, so it logs here.
+    const unavailable = (answered: string, detail: { status?: number; fault?: unknown } = {}) => {
+      const message = `PubChem's patent co-occurrence service answered ${answered} instead of co-occurrence data.`;
+      logFailedRequest('warning', url, 'GET', {
+        error: 'fault' in detail ? `${message} Fault code: ${String(detail.fault)}` : message,
+      });
+      return serviceUnavailable(message, {
+        reason: LINK_DB_UNAVAILABLE,
+        retryable: false,
+        cid,
+        ...(detail.status !== undefined && { status: detail.status }),
+      });
+    };
+
+    let body: string;
+    try {
+      body = await this.fetchText(url, signal);
+    } catch (error) {
+      const status = error instanceof McpError ? error.data?.status : undefined;
+      if (typeof status === 'number' && !defaultIsTransient(error)) {
+        throw unavailable(`HTTP ${status}`, { status });
+      }
+      throw error;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      throw unavailable('with a non-JSON page');
+    }
+    const answer = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as LinkDbResponse;
+    if (Array.isArray(answer.LinkDataSet?.LinkData)) return answer.LinkDataSet.LinkData;
+    if (answer.Fault) {
+      if (answer.Fault.Code === 'NotFound') return [];
+      throw unavailable('with a fault', { fault: answer.Fault.Code });
+    }
+    throw unavailable('with JSON carrying neither link data nor a fault');
   }
 
   // ── 3D Structure ────────────────────────────────────────────────

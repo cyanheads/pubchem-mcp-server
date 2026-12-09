@@ -7,12 +7,14 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
+import { ASSAY_LIST_TYPES, MAX_INT32 } from '@/services/pubchem/types.js';
 import { normalizeProteinAccession } from './identifier-case.js';
 import {
   type CappedInput,
   capPageSize,
   cappedInputsField,
   INPUT_CEILING,
+  readPositiveInt32,
   renderCappedInputs,
 } from './input-caps.js';
 import { clipEcho, renderNotice } from './untrusted-text.js';
@@ -23,7 +25,7 @@ const MAX_RESULTS_CAP = 200;
 export const searchAssays = tool('pubchem_search_assays', {
   title: 'Search Assays',
   description:
-    'Find PubChem bioassays associated with a biological target. Search by gene symbol (e.g. "EGFR"), protein name, NCBI Gene ID, or UniProt accession. Returns a page of assay IDs (AIDs) — page past maxResults with offset — which can be explored further with pubchem_get_summary.',
+    'Find PubChem bioassays associated with a biological target. Search by gene symbol (e.g. "EGFR"), protein name, NCBI Gene ID, or UniProt accession, optionally keeping only assays of the types in assayType (e.g. confirmatory). Returns a page of assay IDs (AIDs) — page past maxResults with offset — which can be explored further with pubchem_get_summary.',
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -39,6 +41,13 @@ export const searchAssays = tool('pubchem_search_assays', {
       .string()
       .describe(
         'Target identifier. Examples: "EGFR" (genesymbol), "Epidermal growth factor receptor" (proteinname), "1956" (geneid), "P00533" (proteinaccession; uppercased before lookup, except a PDB chain ID such as the "A" in "1ZHH_A", which is kept as given).',
+      ),
+    assayType: z
+      .array(z.enum(ASSAY_LIST_TYPES))
+      .min(1)
+      .optional()
+      .describe(
+        'Keep only assays of these types, by the method PubChem records for each (the method pubchem_get_summary reports): "confirmatory" (dose-response and other follow-up assays), "screening" (primary screens), "summary" (records summarizing a project\'s assays), "doseresponse" (confirmatory assays deposited with dose-response data). An assay of any listed type is kept, once, in the target\'s order; totalFound, offset, and nextOffset then count the kept assays, and targetTotal reports the target\'s assays before the filter. An assay with no recorded method (common among ChEMBL-deposited assays) or with method "other" is of no type, so any assayType leaves it out. Omit to keep every assay.',
       ),
     offset: z
       .number()
@@ -74,7 +83,23 @@ export const searchAssays = tool('pubchem_search_assays', {
         'Target identifier type used: genesymbol, proteinname, geneid, or proteinaccession.',
       ),
     targetQuery: z.string().describe('Target identifier searched.'),
-    totalFound: z.number().describe('Total AIDs found for this target, across all pages.'),
+    totalFound: z
+      .number()
+      .describe(
+        'Total AIDs found for this target, across all pages — only those of the assayType types when assayType is set.',
+      ),
+    targetTotal: z
+      .number()
+      .optional()
+      .describe(
+        'AIDs found for this target before the assayType filter. Present only with assayType.',
+      ),
+    assayTypeFilter: z
+      .string()
+      .optional()
+      .describe(
+        'Assay types kept, comma-separated (e.g. "screening, summary"), when assayType is set.',
+      ),
     offset: z.number().describe('Zero-based index of the first AID returned.'),
     nextOffset: z
       .number()
@@ -95,7 +120,7 @@ export const searchAssays = tool('pubchem_search_assays', {
       .string()
       .optional()
       .describe(
-        'Recovery guidance when no assays matched, when the offset runs past the result set, or when further pages remain. Absent when this page is complete and non-empty.',
+        "Recovery guidance when no assays matched, when none of the target's assays is of an assayType type, when the offset runs past the result set, or when further pages remain. Absent when this page is complete and non-empty.",
       ),
   },
   enrichmentTrailer: {
@@ -113,9 +138,8 @@ export const searchAssays = tool('pubchem_search_assays', {
     {
       reason: 'invalid_geneid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'targetType is "geneid" but targetQuery contains characters other than digits',
-      recovery:
-        'Pass a numeric NCBI Gene ID (e.g. "1956"), or switch targetType to genesymbol/proteinname for text queries.',
+      when: `targetType is "geneid" but targetQuery is not a positive integer NCBI Gene ID up to ${MAX_INT32}, written in digits`,
+      recovery: `Pass an NCBI Gene ID in digits, from 1 to ${MAX_INT32} (e.g. "1956"), or switch targetType to genesymbol/proteinname for text queries.`,
     },
     {
       reason: 'target_query_rejected',
@@ -140,16 +164,24 @@ export const searchAssays = tool('pubchem_search_assays', {
     if (targetQuery.length === 0) {
       throw ctx.fail('blank_target_query');
     }
-    // geneid targets are numeric NCBI Gene IDs — a non-numeric value is refused here, with
-    // a geneid-specific hint and no request, rather than as PubChem's 400.
-    if (input.targetType === 'geneid' && !/^\d+$/.test(targetQuery)) {
+    // geneid targets are NCBI Gene IDs, 1 to MAX_INT32 — anything else is refused here, with a
+    // geneid-specific hint and no request, rather than as PubChem's 400 (non-digits, 0, 2^32 and
+    // up) or its "no assays" 404 (2^31 to 2^32 − 1) (#117). The query is sent as written.
+    if (input.targetType === 'geneid' && readPositiveInt32(targetQuery) === undefined) {
       throw ctx.fail(
         'invalid_geneid_query',
-        `targetType is "geneid" but targetQuery "${clipEcho(input.targetQuery)}" is not a positive integer Gene ID.`,
+        `targetType is "geneid" but targetQuery "${clipEcho(input.targetQuery)}" is not a positive integer NCBI Gene ID up to ${MAX_INT32}.`,
       );
     }
 
-    const allAids = await client.searchAssaysByTarget(input.targetType, targetQuery, ctx.signal);
+    const targetAids = await client.searchAssaysByTarget(input.targetType, targetQuery, ctx.signal);
+    const assayTypes = input.assayType ? [...new Set(input.assayType)] : [];
+    const assayTypeFilter = assayTypes.join(', ');
+    // A target with no AIDs has nothing to filter, so it reads no type list (#113).
+    const allAids =
+      assayTypes.length > 0 && targetAids.length > 0
+        ? await client.filterAssaysByType(targetAids, assayTypes, ctx.signal)
+        : targetAids;
 
     const capped: CappedInput[] = [];
     const pageSize = capPageSize('maxResults', input.maxResults, MAX_RESULTS_CAP, capped);
@@ -159,10 +191,12 @@ export const searchAssays = tool('pubchem_search_assays', {
     const aids = allAids.slice(input.offset, input.offset + pageSize);
     const nextOffset = input.offset + aids.length;
     const hasMore = nextOffset < totalFound;
+    const quoted = `"${clipEcho(targetQuery)}"`;
 
     ctx.log.info('Assay search completed', {
       targetType: input.targetType,
       targetQuery,
+      ...(assayTypeFilter && { assayType: assayTypeFilter, targetTotal: targetAids.length }),
       totalFound,
       offset: input.offset,
       returned: aids.length,
@@ -170,15 +204,23 @@ export const searchAssays = tool('pubchem_search_assays', {
 
     // Agent-facing context: target echo, total, page boundary, and recovery notices.
     ctx.enrich({ targetType: input.targetType, targetQuery, totalFound, offset: input.offset });
+    if (assayTypeFilter) ctx.enrich({ targetTotal: targetAids.length, assayTypeFilter });
     if (hasMore) ctx.enrich({ nextOffset });
     if (capped.length > 0) ctx.enrich({ cappedInputs: capped });
-    if (totalFound === 0) {
+    if (targetAids.length === 0) {
       ctx.enrich.notice(
-        `No assays found for "${clipEcho(targetQuery)}" (${input.targetType}). Try a different targetType (e.g. switch from proteinname to genesymbol) or verify the identifier spelling. genesymbol takes the official gene symbol, e.g. "PTGS2" rather than "COX-2".`,
+        `No assays found for ${quoted} (${input.targetType}). Try a different targetType (e.g. switch from proteinname to genesymbol) or verify the identifier spelling. genesymbol takes the official gene symbol, e.g. "PTGS2" rather than "COX-2".`,
+      );
+    } else if (totalFound === 0) {
+      ctx.enrich.notice(
+        `None of the ${targetAids.length} AID(s) found for ${quoted} (${input.targetType}) has an assayType of "${assayTypeFilter}" (an assay with no recorded method, or method "other", has none). Widen or omit assayType to see them.`,
       );
     } else if (aids.length === 0) {
+      const found = assayTypeFilter
+        ? `AID(s) of assayType "${assayTypeFilter}" found`
+        : 'AID(s) found';
       ctx.enrich.notice(
-        `offset ${input.offset} is past the ${totalFound} AID(s) found for "${clipEcho(targetQuery)}". Pass an offset below ${totalFound}.`,
+        `offset ${input.offset} is past the ${totalFound} ${found} for ${quoted}. Pass an offset below ${totalFound}.`,
       );
     } else if (hasMore) {
       ctx.enrich.truncated({
@@ -195,8 +237,8 @@ export const searchAssays = tool('pubchem_search_assays', {
     if (result.aids.length > 0) {
       return [{ type: 'text', text: `AIDs: ${result.aids.join(', ')}` }];
     }
-    // Neutral wording: an empty page is either "no match" or "offset past the end" — the
-    // enrichment trailer's notice says which.
+    // Neutral wording: an empty page is "no match", "none of the assayType types", or "offset
+    // past the end" — the enrichment trailer's notice says which.
     return [{ type: 'text', text: 'No assays returned.' }];
   },
 });

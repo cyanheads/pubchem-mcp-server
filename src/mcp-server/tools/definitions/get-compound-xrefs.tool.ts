@@ -23,7 +23,7 @@ const MAX_PER_TYPE_CAP = 500;
 export const getCompoundXrefs = tool('pubchem_get_compound_xrefs', {
   title: 'Get Compound Cross-References',
   description:
-    "Get external database cross-references for a compound: PubMed citations, patent IDs, gene associations, CAS and EC numbers with the number of source records that deposited each, other registry numbers, and taxonomy IDs. Results are paged per type — capped at maxPerType with the total count reported; reach the IDs past a page with offset. PubMed IDs come highest (most recently assigned) first and the other numeric types in ascending order; CAS and EC come most-attested first; the other string IDs keep PubChem's order. A type that fails to load is named in failedTypes while the others still return; the call fails only when a type fails and no type other than ProteinGI (which PubChem no longer serves) loads.",
+    "Get external database cross-references for a compound: PubMed citations, patent IDs, gene associations, CAS and EC numbers with the number of source records that deposited each, other registry numbers, taxonomy IDs, and the names of its depositors. Results are paged per type — capped at maxPerType with the total count reported; reach the IDs past a page with offset. PubMed IDs come highest (most recently assigned) first and the other numeric types in ascending order; CAS and EC come most-attested first; SourceName lists each depositor once, in the order of its first deposit; the other string IDs keep PubChem's order. A type that fails to load is named in failedTypes while the others still return; the call fails only when a type fails and no type other than ProteinGI (which PubChem no longer serves) loads.",
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -40,7 +40,7 @@ export const getCompoundXrefs = tool('pubchem_get_compound_xrefs', {
       .array(z.enum(XREF_TYPES))
       .min(1)
       .describe(
-        'Cross-reference types to retrieve. String IDs: CAS (the CAS Registry Numbers deposited for this compound, most-attested first, each with the number of source records that deposited it — the first is the value most source records agree on), EC (European Community numbers, ordered and counted the same way), RN (every registry number PubChem associates with the record, unranked: the CAS number alongside deprecated and related CAS RNs, CAS RNs of other substances mapped to the structure, and EC numbers), RegistryID (DSSTox/EPA registry numbers), PatentID. Numeric IDs: PubMedID, GeneID (NCBI Gene — use it for gene/protein associations), ProteinGI (legacy NCBI Protein GI; PubChem currently returns no data for it, so use GeneID instead), TaxonomyID (NCBI Taxonomy IDs of organisms PubChem links the compound to, often laboratory and model organisms and sometimes a source organism, and not a list of the organisms it occurs in).',
+        'Cross-reference types to retrieve. String IDs: CAS (the CAS Registry Numbers deposited for this compound, most-attested first, each with the number of source records that deposited it — the first is the value most source records agree on), EC (European Community numbers, ordered and counted the same way), RN (every registry number PubChem associates with the record, unranked: the CAS number alongside deprecated and related CAS RNs, CAS RNs of other substances mapped to the structure, and EC numbers), RegistryID (DSSTox/EPA registry numbers), PatentID, SourceName (the names of the depositors of substance records for this compound, each once — chemical vendors and aggregators beside curated databases, so totalAvailable counts depositors, not independent confirmations). Numeric IDs: PubMedID, GeneID (NCBI Gene — use it for gene/protein associations), ProteinGI (legacy NCBI Protein GI; PubChem currently returns no data for it, so use GeneID instead), TaxonomyID (NCBI Taxonomy IDs of organisms PubChem links the compound to, often laboratory and model organisms and sometimes a source organism, and not a list of the organisms it occurs in).',
       ),
     offset: z
       .number()
@@ -73,7 +73,7 @@ export const getCompoundXrefs = tool('pubchem_get_compound_xrefs', {
             type: z
               .string()
               .describe(
-                'Cross-reference type: CAS, EC, RN, RegistryID, PubMedID, PatentID, GeneID, ProteinGI, or TaxonomyID. PubChem currently returns no data for ProteinGI; GeneID carries gene/protein associations.',
+                'Cross-reference type: CAS, EC, RN, RegistryID, PubMedID, PatentID, SourceName, GeneID, ProteinGI, or TaxonomyID. PubChem currently returns no data for ProteinGI; GeneID carries gene/protein associations.',
               ),
             ids: z
               .array(
@@ -87,7 +87,7 @@ export const getCompoundXrefs = tool('pubchem_get_compound_xrefs', {
                   .describe('Cross-reference identifier — string or number depending on type.'),
               )
               .describe(
-                "Cross-reference IDs on this page (window of offset + maxPerType). PubMedID is sorted numerically descending, so page one holds the highest, most recently assigned PMIDs; GeneID, ProteinGI and TaxonomyID numerically ascending; CAS and EC by the number of source records that deposited each, most first (ties in PubChem's order), so ids[0] is the value most source records agree on; RegistryID, RN and PatentID keep PubChem's order.",
+                "Cross-reference IDs on this page (window of offset + maxPerType). PubMedID is sorted numerically descending, so page one holds the highest, most recently assigned PMIDs; GeneID, ProteinGI and TaxonomyID numerically ascending; CAS and EC by the number of source records that deposited each, most first (ties in PubChem's order), so ids[0] is the value most source records agree on; SourceName lists each depositor once, in the order of its first substance record (oldest deposit first); RegistryID, RN and PatentID keep PubChem's order.",
               ),
             sourceCounts: z
               .array(

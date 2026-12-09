@@ -14,6 +14,7 @@ import {
   type CappedInput,
   cappedInputsField,
   INPUT_CEILING,
+  readPositiveInt32,
   renderCappedInputs,
   renderUnprocessed,
   splitBatch,
@@ -64,12 +65,8 @@ function splitIdentifiers(entityType: EntityType, identifiers: string[]): Piece[
         pieces.push({ valid: true, id: normalizeProteinAccession(trimmed) });
         continue;
       }
-      const n = Number(trimmed);
-      pieces.push(
-        /^\d+$/.test(trimmed) && n > 0 && n <= MAX_INT32
-          ? { valid: true, id: n }
-          : { valid: false, id: trimmed },
-      );
+      const id = readPositiveInt32(trimmed);
+      pieces.push(id === undefined ? { valid: false, id: trimmed } : { valid: true, id });
     }
   }
   return pieces;

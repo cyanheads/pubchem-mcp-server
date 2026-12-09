@@ -57,6 +57,10 @@ const hangUntilAborted: typeof fetch = (_input, init) =>
 
 const SYNONYMS_URL = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/synonyms/JSON';
 
+/** A route whose method reads any 404 as "no data" — the vehicle for the 404 cases, since a
+ * synonyms 404 is "no data" only on its own fault (#119). */
+const XREFS_URL = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/xrefs/RN/JSON';
+
 const synonymsOk = () =>
   Response.json({ InformationList: { Information: [{ CID: 2244, Synonym: ['aspirin'] }] } });
 
@@ -84,7 +88,7 @@ describe('PubChem HTTP retry classification', () => {
   it('retries an upstream 500 once and preserves its classified failure, with no unparsed fault', async () => {
     fetchMock.mockImplementation(async () => new Response('Upstream failed', { status: 500 }));
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ServiceUnavailable,
@@ -97,7 +101,7 @@ describe('PubChem HTTP retry classification', () => {
   it('fails a 501 immediately with the framework retry opt-out', async () => {
     fetchMock.mockImplementation(async () => new Response('Not implemented', { status: 501 }));
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ServiceUnavailable,
@@ -114,7 +118,7 @@ describe('PubChem HTTP retry classification', () => {
   ])('fails an HTTP %i on the first attempt, without a retry', async (status, code) => {
     fetchMock.mockImplementation(async () => new Response('refused', { status }));
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(error).toMatchObject({ code, data: { status } });
@@ -129,7 +133,7 @@ describe('PubChem HTTP retry classification', () => {
       pugRestFault('PUGREST.ServerBusy', 'Upstream failed', 503),
     );
     const captured = new PubChemClient()
-      .getSynonyms(2244)
+      .getSynonyms([2244])
       .then<never, { data?: Record<string, unknown> }>(
         () => {
           throw new Error('expected the 503 to reject');
@@ -156,7 +160,7 @@ describe('PubChem fault text in the error message (#59)', () => {
       pugRestFault('PUGREST.BadRequest', 'Invalid ID, must be positive integer', 400),
     );
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.InvalidParams,
@@ -184,7 +188,7 @@ describe('PubChem fault text in the error message (#59)', () => {
       new Response('<!DOCTYPE html><title>400 Bad Request</title>', { status: 400 }),
     );
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(error).toMatchObject({ code: JsonRpcErrorCode.InvalidParams, data: { status: 400 } });
     expect((error as Error).message).toBe('PubChem returned HTTP 400.');
@@ -200,7 +204,7 @@ describe('PubChem fault text in the error message (#59)', () => {
       ),
     );
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect((error as Error).message).toBe(
       'PubChem returned HTTP 400: PUGREST.BadRequest: Invalid ID, must be positive integer',
@@ -213,7 +217,7 @@ describe('PubChem fault text in the error message (#59)', () => {
       new Response('<!DOCTYPE html><title>400</title>', { status: 400, statusText: 'Bad Request' }),
     );
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect((error as Error).message).toBe('PubChem returned HTTP 400 Bad Request.');
   });
@@ -225,7 +229,7 @@ describe('an HTTP failure that exhausts its retry reads as one sentence', () => 
       async () => new Response('', { status: 503, statusText: 'Service Unavailable' }),
     );
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect((error as Error).message).toBe(
@@ -245,7 +249,7 @@ describe('an HTTP failure that exhausts its retry reads as one sentence', () => 
       ),
     );
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect((error as Error).message).toBe(
       'PubChem returned HTTP 503 after 2 attempts: PUGREST.ServerBusy: Too many requests or server too busy',
@@ -260,7 +264,7 @@ describe('data.fault holds only a fault PubChem stated', () => {
   it('omits fault for the HTML page PubChem answers a 429 with', async () => {
     fetchMock.mockImplementation(async () => html429());
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(error).toMatchObject({ code: JsonRpcErrorCode.RateLimited, data: { status: 429 } });
     expect((error as { data?: object }).data).not.toHaveProperty('fault');
@@ -275,7 +279,7 @@ describe('data.fault holds only a fault PubChem stated', () => {
   ])('omits fault for an unparsed HTTP %i body', async (status, body) => {
     fetchMock.mockImplementation(async () => new Response(body, { status }));
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(error).toMatchObject({ data: { status } });
     expect((error as { data?: object }).data).not.toHaveProperty('fault');
@@ -285,22 +289,35 @@ describe('data.fault holds only a fault PubChem stated', () => {
     const warning = vi.spyOn(logger, 'warning');
     fetchMock.mockImplementation(async () => html429());
 
-    await settle(new PubChemClient().getSynonyms(2244));
+    await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(warning).toHaveBeenCalledTimes(1);
     expect(extrasOf(warning)[0]).toMatchObject({ url: SYNONYMS_URL, status: 429 });
     expect(extrasOf(warning)[0]).not.toHaveProperty('fault');
   });
 
+  it('fails a synonyms request answered with an unparsed 404 as NotFound, logged at debug without a fault field (#119)', async () => {
+    const debug = vi.spyOn(logger, 'debug');
+    fetchMock.mockResolvedValueOnce(new Response('Not Found', { status: 404 }));
+
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
+
+    expect(error).toMatchObject({ code: JsonRpcErrorCode.NotFound, data: { status: 404 } });
+    expect((error as { data?: object }).data).not.toHaveProperty('fault');
+    const [record] = failedRequestRecords(debug);
+    expect(record).toMatchObject({ url: SYNONYMS_URL, status: 404 });
+    expect(record).not.toHaveProperty('fault');
+  });
+
   it('reads an unparsed 404 as "no data", logging it at debug without a fault field', async () => {
     const debug = vi.spyOn(logger, 'debug');
     fetchMock.mockResolvedValueOnce(new Response('Not Found', { status: 404 }));
 
-    const { value } = await settle(new PubChemClient().getSynonyms(2244));
+    const { value } = await settle(new PubChemClient().getXrefs(2244, 'RN'));
 
     expect(value).toEqual([]);
     const [record] = failedRequestRecords(debug);
-    expect(record).toMatchObject({ url: SYNONYMS_URL, status: 404 });
+    expect(record).toMatchObject({ url: XREFS_URL, status: 404 });
     expect(record).not.toHaveProperty('fault');
   });
 
@@ -384,9 +401,9 @@ describe('a 200 whose body cannot be read fails like a network error', () => {
       .mockResolvedValueOnce(new Response('<!doctype html><title>Busy</title>'))
       .mockResolvedValueOnce(synonymsOk());
 
-    const { value } = await settle(new PubChemClient().getSynonyms(2244));
+    const { value } = await settle(new PubChemClient().getSynonyms([2244]));
 
-    expect(value).toEqual(['aspirin']);
+    expect(value).toEqual(new Map([[2244, ['aspirin']]]));
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
@@ -473,7 +490,7 @@ describe('PubChem "Search status indicates failure" is fetched once (#52)', () =
     // fault alone, while the typed mapping belongs to the search methods that know the form.
     fetchMock.mockImplementation(async () => rejected());
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(error).toMatchObject({
@@ -706,9 +723,9 @@ describe('PubChem failed-request logging (#50)', () => {
     const debug = vi.spyOn(logger, 'debug');
     fetchMock.mockResolvedValueOnce(synonymsOk());
 
-    const { value } = await settle(new PubChemClient().getSynonyms(2244));
+    const { value } = await settle(new PubChemClient().getSynonyms([2244]));
 
-    expect(value).toEqual(['aspirin']);
+    expect(value).toEqual(new Map([[2244, ['aspirin']]]));
     expect(warning).not.toHaveBeenCalled();
     expect(failedRequestRecords(debug)).toEqual([]);
   });
@@ -717,7 +734,7 @@ describe('PubChem failed-request logging (#50)', () => {
     const warning = vi.spyOn(logger, 'warning');
     fetchMock.mockImplementation(async () => new Response('Upstream failed', { status: 503 }));
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(warning).toHaveBeenCalledTimes(1);
@@ -732,9 +749,9 @@ describe('PubChem failed-request logging (#50)', () => {
     const warning = vi.spyOn(logger, 'warning');
     fetchMock.mockImplementationOnce(firstAttempt).mockResolvedValueOnce(synonymsOk());
 
-    const { value } = await settle(new PubChemClient().getSynonyms(2244));
+    const { value } = await settle(new PubChemClient().getSynonyms([2244]));
 
-    expect(value).toEqual(['aspirin']);
+    expect(value).toEqual(new Map([[2244, ['aspirin']]]));
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(warning).not.toHaveBeenCalled();
   });
@@ -743,7 +760,7 @@ describe('PubChem failed-request logging (#50)', () => {
     const warning = vi.spyOn(logger, 'warning');
     fetchMock.mockImplementation(async () => new Response('Not implemented', { status: 501 }));
 
-    await settle(new PubChemClient().getSynonyms(2244));
+    await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(warning).toHaveBeenCalledTimes(1);
@@ -786,16 +803,37 @@ describe('PubChem failed-request logging (#50)', () => {
       ),
     );
 
-    const { value } = await settle(new PubChemClient().getSynonyms(2244));
+    const { value } = await settle(new PubChemClient().getXrefs(2244, 'RN'));
 
     expect(value).toEqual([]);
+    expect(warning).not.toHaveBeenCalled();
+    expect(failedRequestRecords(debug)).toEqual([
+      expect.objectContaining({
+        url: XREFS_URL,
+        method: 'GET',
+        status: 404,
+        fault: 'PUGREST.NotFound: No CID found',
+      }),
+    ]);
+  });
+
+  it('reads the synonyms 404 "No synonyms found" as no synonyms, logged at debug and never at warning (#119)', async () => {
+    const warning = vi.spyOn(logger, 'warning');
+    const debug = vi.spyOn(logger, 'debug');
+    fetchMock.mockResolvedValueOnce(
+      pugRestFault('PUGREST.NotFound', 'No synonyms found for the given CID(s)', 404),
+    );
+
+    const { value } = await settle(new PubChemClient().getSynonyms([2244]));
+
+    expect(value).toEqual(new Map());
     expect(warning).not.toHaveBeenCalled();
     expect(failedRequestRecords(debug)).toEqual([
       expect.objectContaining({
         url: SYNONYMS_URL,
         method: 'GET',
         status: 404,
-        fault: 'PUGREST.NotFound: No CID found',
+        fault: 'PUGREST.NotFound: No synonyms found for the given CID(s)',
       }),
     ]);
   });
@@ -804,7 +842,7 @@ describe('PubChem failed-request logging (#50)', () => {
     const warning = vi.spyOn(logger, 'warning');
     fetchMock.mockRejectedValue(new TypeError('fetch failed'));
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     // The framework fetch classifies a network failure; the runtime's text rides the log line,
     // never the caller's message.
@@ -824,7 +862,7 @@ describe('PubChem failed-request logging (#50)', () => {
     const warning = vi.spyOn(logger, 'warning');
     fetchMock.mockImplementation(hangUntilAborted);
 
-    const { error } = await settle(new PubChemClient().getSynonyms(2244));
+    const { error } = await settle(new PubChemClient().getSynonyms([2244]));
 
     expect(error).toMatchObject({ code: JsonRpcErrorCode.Timeout });
     expect(fetchMock).toHaveBeenCalledTimes(2);

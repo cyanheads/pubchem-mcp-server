@@ -30,6 +30,7 @@ import {
   capPageSize,
   cappedInputsField,
   INPUT_CEILING,
+  readPositiveInt32,
   renderCappedInputs,
   renderUnprocessed,
   splitBatch,
@@ -169,8 +170,9 @@ function emptyCidQueryNotice(
  * CID PubChem has no record of as it answers a non-live one (404 "No SIDs found"), and a search
  * reaches the empty path without the query CID confirmed: PubChem rejects a search on such a CID
  * outright, but one it defers to a ListKey comes back empty. So a non-live read is checked
- * against the CID's record — a property row holding only the CID is no record, and the status is
- * dropped; a check PubChem fails leaves the status unread.
+ * against the CID's record: the request asks for the formula alone, every compound has one, and
+ * PubChem answers a CID it has no record for with a row holding only the CID, so such a row is no
+ * record and the status is dropped; a check PubChem fails leaves the status unread.
  */
 async function confirmQueryCidRecord(
   client: PubChemClient,
@@ -429,7 +431,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       .array(propertyNameSchema)
       .optional()
       .describe(
-        'Optional: fetch these properties for each result, avoiding a follow-up details call. E.g. ["MolecularFormula", "MolecularWeight", "CanonicalSMILES"].',
+        'Optional: fetch these properties for each result, avoiding a follow-up details call. E.g. ["MolecularFormula", "MolecularWeight", "CanonicalSMILES"]. PatentCount, PatentFamilyCount, and LiteratureCount give the number of patent documents, unique patent families, and articles PubChem links to each compound (its own counts, which can differ from the PatentID and PubMedID lists of pubchem_get_compound_xrefs).',
       ),
   }),
   output: z.object({
@@ -793,10 +795,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
         // A "cid" query must be an integer string within PubChem's signed 32-bit CID range —
         // catch it here instead of forwarding it into a raw PubChem 400 (#26) or, past
         // MAX_CID, a CID PUG REST wraps to a negative ID and reports as not found (#59).
-        if (
-          input.queryType === 'cid' &&
-          !(/^\d+$/.test(input.query) && Number(input.query) > 0 && Number(input.query) <= MAX_CID)
-        ) {
+        if (input.queryType === 'cid' && readPositiveInt32(input.query) === undefined) {
           throw ctx.fail(
             'invalid_cid_query',
             `queryType is "cid" but query "${clipEcho(input.query)}" is not a CID from 1 to ${MAX_CID}.`,

@@ -211,7 +211,10 @@ describe('tool handlers hand ctx.signal to PubChem (#54)', () => {
     signal = controller.signal;
 
     const call = track(
-      runWith(getCompoundInteractions, { cid: 2244, kinds: ['drug-drug', 'drug-food', 'target'] }),
+      runWith(getCompoundInteractions, {
+        cid: 2244,
+        kinds: ['drug-drug', 'drug-food', 'target', 'patent-cooccurrence'],
+      }),
     );
     await vi.advanceTimersByTimeAsync(100);
     controller.abort();
@@ -219,7 +222,7 @@ describe('tool handlers hand ctx.signal to PubChem (#54)', () => {
 
     expectCancelled(call.result);
     await vi.runAllTimersAsync();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('fails a mass search cancelled mid-search as the cancellation, never as a mass search timeout (#98)', async () => {

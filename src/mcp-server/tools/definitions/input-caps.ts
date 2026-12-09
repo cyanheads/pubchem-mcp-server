@@ -3,11 +3,13 @@
  * between the cap and the schema ceiling is served up to the cap instead of rejected; each clamp
  * is recorded so the tool can disclose it in its `cappedInputs` enrichment field, worded the same
  * way on every tool. Also the shared reader that accepts a lone CID or numeric-string CIDs on a
- * `cids` batch.
+ * `cids` batch, and the reader for a numeric ID sent as a string of digits (CID, AID, Gene ID,
+ * Taxonomy ID).
  * @module mcp-server/tools/definitions/input-caps
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { MAX_INT32 } from '@/services/pubchem/types.js';
 
 /** Hard schema ceiling for every capped workload input; a larger value fails validation. */
 export const INPUT_CEILING = 1000;
@@ -91,6 +93,20 @@ export function readIdList(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(readId);
   const id = readId(value);
   return Number.isInteger(id) ? [id] : value;
+}
+
+/**
+ * The integer `text` names when it is ASCII digits only and 1 to {@link MAX_INT32} — the range of
+ * PubChem's numeric IDs and NCBI's Gene and Taxonomy IDs — else undefined. Leading zeros are read
+ * (`"01000"` → 1000, unlike {@link readIdList}, which leaves `"01"` for the schema to refuse), and
+ * nothing is trimmed (`" 1"` → undefined), so each caller decides whether to trim first. PUG REST
+ * answers an ID of 0 or from 2^32 up as invalid (400), and one from 2^31 to 2^32 − 1 as absent
+ * (404), so a caller that checks with this sends neither.
+ */
+export function readPositiveInt32(text: string): number | undefined {
+  if (!/^\d+$/.test(text)) return;
+  const n = Number(text);
+  return n > 0 && n <= MAX_INT32 ? n : undefined;
 }
 
 /** One ID as {@link readIdList} reads it. */

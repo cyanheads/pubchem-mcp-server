@@ -1,0 +1,1393 @@
+{
+  "LinkDataSet": {
+    "LinkData": [
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 3043224
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "1H-Pyrrolo(3,2-d)pyrimidine-2,4(3H,5H)-dione, 1,3,5-trimethyl-",
+            "CooccurrenceScore": 5567745,
+            "NPatentFamilies": 11483,
+            "NPatents": 16099,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "26135466",
+                "RelevanceScore": 527837,
+                "RepresentativePatent": "US-5702747-A",
+                "GrantDate": "1997-12-30",
+                "RepresentativePatentTitle": "Process for decaffeinating aqueous caffeine-containing extracts",
+                "OtherPatent": ["EP-0666033-B1"]
+              },
+              {
+                "PatentFamilyId": "33510895",
+                "RelevanceScore": 527837,
+                "RepresentativePatent": "US-7064140-B2",
+                "GrantDate": "2006-06-20",
+                "RepresentativePatentTitle": "Synergistic combinations including N-acylated 4-Hydroxyphenylamine derivatives and caffeine",
+                "OtherPatent": ["EP-1635825-B1"]
+              },
+              {
+                "PatentFamilyId": "27096925",
+                "RelevanceScore": 527837,
+                "RepresentativePatent": "US-4659577-A",
+                "GrantDate": "1987-04-21",
+                "RepresentativePatentTitle": "Method for the decaffeination of roasted coffee extracts"
+              },
+              {
+                "PatentFamilyId": "23115297",
+                "RelevanceScore": 527837,
+                "RepresentativePatent": "US-6693128-B2",
+                "GrantDate": "2004-02-17",
+                "RepresentativePatentTitle": "Substituted dicinnamoylquinides and their use in augmentation of adenonsine function"
+              },
+              {
+                "PatentFamilyId": "26945507",
+                "RelevanceScore": 527837,
+                "RepresentativePatent": "US-4951557-A",
+                "GrantDate": "1990-08-28",
+                "RepresentativePatentTitle": "Apparatus for decaffeination of aqueous extracts"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 1326
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Isocaffeine",
+            "CooccurrenceScore": 5567345,
+            "NPatentFamilies": 11485,
+            "NPatents": 16103,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "26135466",
+                "RelevanceScore": 527545,
+                "RepresentativePatent": "US-5702747-A",
+                "GrantDate": "1997-12-30",
+                "RepresentativePatentTitle": "Process for decaffeinating aqueous caffeine-containing extracts",
+                "OtherPatent": ["EP-0666033-B1"]
+              },
+              {
+                "PatentFamilyId": "33510895",
+                "RelevanceScore": 527545,
+                "RepresentativePatent": "US-7064140-B2",
+                "GrantDate": "2006-06-20",
+                "RepresentativePatentTitle": "Synergistic combinations including N-acylated 4-Hydroxyphenylamine derivatives and caffeine",
+                "OtherPatent": ["EP-1635825-B1"]
+              },
+              {
+                "PatentFamilyId": "27096925",
+                "RelevanceScore": 527545,
+                "RepresentativePatent": "US-4659577-A",
+                "GrantDate": "1987-04-21",
+                "RepresentativePatentTitle": "Method for the decaffeination of roasted coffee extracts"
+              },
+              {
+                "PatentFamilyId": "23115297",
+                "RelevanceScore": 527545,
+                "RepresentativePatent": "US-6693128-B2",
+                "GrantDate": "2004-02-17",
+                "RepresentativePatentTitle": "Substituted dicinnamoylquinides and their use in augmentation of adenonsine function"
+              },
+              {
+                "PatentFamilyId": "26945507",
+                "RelevanceScore": 527545,
+                "RepresentativePatent": "US-4951557-A",
+                "GrantDate": "1990-08-28",
+                "RepresentativePatentTitle": "Apparatus for decaffeination of aqueous extracts"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 5429
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Theobromine",
+            "CooccurrenceScore": 655130,
+            "NPatentFamilies": 2444,
+            "NPatents": 3550,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "42313508",
+                "RelevanceScore": 517028,
+                "RepresentativePatent": "US-8771769-B2",
+                "GrantDate": "2014-07-08",
+                "RepresentativePatentTitle": "Infused roasted seeds and methods of making thereof"
+              },
+              {
+                "PatentFamilyId": "28678222",
+                "RelevanceScore": 517028,
+                "RepresentativePatent": "US-7452695-B2",
+                "GrantDate": "2008-11-18",
+                "RepresentativePatentTitle": "Methods for increasing polypeptide production",
+                "OtherPatent": ["US-6872549-B2", "EP-1497444-B1", "JP-4414466-B2"]
+              },
+              {
+                "PatentFamilyId": "37900880",
+                "RelevanceScore": 517028,
+                "RepresentativePatent": "US-7566401-B2",
+                "GrantDate": "2009-07-28",
+                "RepresentativePatentTitle": "Process for separating and isolating xanthines, individual polar protic monomers, and polar protic oligomers"
+              },
+              {
+                "PatentFamilyId": "42828607",
+                "RelevanceScore": 517028,
+                "RepresentativePatent": "US-8568798-B2",
+                "GrantDate": "2013-10-29",
+                "RepresentativePatentTitle": "Production and extraction of procyanidins from plant cell cultures",
+                "OtherPatent": ["EP-2414509-B1", "JP-5789595-B2"]
+              },
+              {
+                "PatentFamilyId": "10613183",
+                "RelevanceScore": 517028,
+                "RepresentativePatent": "US-4859658-A",
+                "GrantDate": "1989-08-22",
+                "RepresentativePatentTitle": "Compound compositions with improved analgesic antipyretic and anti-inflammatory activity"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 163015940
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "2-(3,4-dihydroxyphenyl)-3,4-dihydro-2H-chromene-3,6,8-triol",
+            "CooccurrenceScore": 562517,
+            "NPatentFamilies": 1017,
+            "NPatents": 1254,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "31715617",
+                "RelevanceScore": 559498,
+                "RepresentativePatent": "US-7879371-B2",
+                "GrantDate": "2011-02-01",
+                "RepresentativePatentTitle": "Caffeine fraction obtained from tea leaves and a method for inducing Agrobacterium tumefaciens-mediated genetic transformation in plants using said caffeine fraction",
+                "OtherPatent": ["US-7608288-B2", "JP-4308763-B2"]
+              },
+              {
+                "PatentFamilyId": "56701594",
+                "RelevanceScore": 559498,
+                "RepresentativePatent": "US-10172371-B2",
+                "GrantDate": "2019-01-08",
+                "RepresentativePatentTitle": "Green tea extract composition"
+              },
+              {
+                "PatentFamilyId": "52279810",
+                "RelevanceScore": 559498,
+                "RepresentativePatent": "US-9750275-B2",
+                "GrantDate": "2017-09-05",
+                "RepresentativePatentTitle": "Packed beverage"
+              },
+              {
+                "PatentFamilyId": "37448580",
+                "RelevanceScore": 559498,
+                "RepresentativePatent": "US-7981449-B2",
+                "GrantDate": "2011-07-19",
+                "RepresentativePatentTitle": "Production process of purified green tea extract"
+              },
+              {
+                "PatentFamilyId": "32180813",
+                "RelevanceScore": 559498,
+                "RepresentativePatent": "US-9198946-B2",
+                "GrantDate": "2015-12-01",
+                "RepresentativePatentTitle": "Green tea extract",
+                "OtherPatent": ["US-7883734-B2", "EP-2659791-B1", "EP-2382876-B1", "EP-2382877-B1"]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 2153
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Theophylline",
+            "CooccurrenceScore": 557640,
+            "NPatentFamilies": 1891,
+            "NPatents": 2728,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "25142630",
+                "RelevanceScore": 460195,
+                "RepresentativePatent": "US-4156081-A",
+                "GrantDate": "1979-05-22",
+                "RepresentativePatentTitle": "Theophylline antigens and antibodies"
+              },
+              {
+                "PatentFamilyId": "38580881",
+                "RelevanceScore": 460195,
+                "RepresentativePatent": "US-8197859-B2",
+                "GrantDate": "2012-06-12",
+                "RepresentativePatentTitle": "Lipolysis stimulator",
+                "OtherPatent": ["EP-2008662-B1"]
+              },
+              {
+                "PatentFamilyId": "10847131",
+                "RelevanceScore": 460195,
+                "RepresentativePatent": "US-6960354-B1",
+                "GrantDate": "2005-11-01",
+                "RepresentativePatentTitle": "Membrane lipid compositions",
+                "OtherPatent": ["EP-1146844-B1"]
+              },
+              {
+                "PatentFamilyId": "6129490",
+                "RelevanceScore": 460195,
+                "RepresentativePatent": "US-4380631-A",
+                "GrantDate": "1983-04-19",
+                "RepresentativePatentTitle": "Preparation of caffeine",
+                "OtherPatent": ["EP-0062284-B1"]
+              },
+              {
+                "PatentFamilyId": "26992233",
+                "RelevanceScore": 460195,
+                "RepresentativePatent": "US-8716301-B2",
+                "GrantDate": "2014-05-06",
+                "RepresentativePatentTitle": "Methods for using extracellular adenosine inhibitors and adenosine receptor inhibitors to enhance immune response and inflammation",
+                "OtherPatent": ["US-8080554-B2", "EP-1465634-B1", "US-9415105-B2", "US-11471528-B2"]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 89594
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Nicotine",
+            "CooccurrenceScore": 458038,
+            "NPatentFamilies": 1315,
+            "NPatents": 2021,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "83694770",
+                "RelevanceScore": 412329,
+                "RepresentativePatent": "US-12551634-B2",
+                "GrantDate": "2026-02-17",
+                "RepresentativePatentTitle": "Substance delivery device and methods"
+              },
+              {
+                "PatentFamilyId": "92121005",
+                "RelevanceScore": 412329,
+                "RepresentativePatent": "US-12178893-B2",
+                "GrantDate": "2024-12-31",
+                "RepresentativePatentTitle": "Lip balm containing caffeine, nicotine or testosterone",
+                "OtherPatent": ["US-12053535-B1", "US-12274767-B2", "US-12171847-B2"]
+              },
+              {
+                "PatentFamilyId": "74095919",
+                "RelevanceScore": 412329,
+                "RepresentativePatent": "US-12496276-B2",
+                "GrantDate": "2025-12-16",
+                "RepresentativePatentTitle": "Agents for oral composition"
+              },
+              {
+                "PatentFamilyId": "23007034",
+                "RelevanceScore": 412329,
+                "RepresentativePatent": "US-5599554-A",
+                "GrantDate": "1997-02-04",
+                "RepresentativePatentTitle": "Treatment of nicotine craving and/or smoking withdrawal symptoms"
+              },
+              {
+                "PatentFamilyId": "81327329",
+                "RelevanceScore": 412329,
+                "RepresentativePatent": "US-12269484-B2",
+                "GrantDate": "2025-04-08",
+                "RepresentativePatentTitle": "Systems and methods to keep drivers, pilots, or others alert or focused by electromagnetic delivery of signals"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 9064
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Catechin",
+            "CooccurrenceScore": 428861,
+            "NPatentFamilies": 974,
+            "NPatents": 1224,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "66540270",
+                "RelevanceScore": 463222,
+                "RepresentativePatent": "US-12551521-B2",
+                "GrantDate": "2026-02-17",
+                "RepresentativePatentTitle": "Compositions including pine bark extract, berryfruit extract and a source of l-theanine and uses thereof"
+              },
+              {
+                "PatentFamilyId": "52279810",
+                "RelevanceScore": 463222,
+                "RepresentativePatent": "US-9750275-B2",
+                "GrantDate": "2017-09-05",
+                "RepresentativePatentTitle": "Packed beverage"
+              },
+              {
+                "PatentFamilyId": "37448580",
+                "RelevanceScore": 463222,
+                "RepresentativePatent": "US-7981449-B2",
+                "GrantDate": "2011-07-19",
+                "RepresentativePatentTitle": "Production process of purified green tea extract"
+              },
+              {
+                "PatentFamilyId": "32180813",
+                "RelevanceScore": 463222,
+                "RepresentativePatent": "US-9198946-B2",
+                "GrantDate": "2015-12-01",
+                "RepresentativePatentTitle": "Green tea extract",
+                "OtherPatent": [
+                  "US-7883734-B2",
+                  "US-8574655-B2",
+                  "EP-2659791-B1",
+                  "EP-1557097-B1",
+                  "EP-2382876-B1",
+                  "EP-2382877-B1"
+                ]
+              },
+              {
+                "PatentFamilyId": "7871570",
+                "RelevanceScore": 463222,
+                "RepresentativePatent": "US-6399046-B1",
+                "GrantDate": "2002-06-04",
+                "RepresentativePatentTitle": "Use of a content of catechins or a content of green tea extract in cosmetic preparations for tanning the skin"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 1188
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Xanthine",
+            "CooccurrenceScore": 417940,
+            "NPatentFamilies": 857,
+            "NPatents": 1220,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "40639488",
+                "RelevanceScore": 456870,
+                "RepresentativePatent": "US-9526268-B2",
+                "GrantDate": "2016-12-27",
+                "RepresentativePatentTitle": "Edible energy composition with low caffeine",
+                "OtherPatent": [
+                  "US-10201179-B2",
+                  "US-11540551-B2",
+                  "US-9943098-B2",
+                  "US-8993033-B2",
+                  "US-10721955-B2"
+                ]
+              },
+              {
+                "PatentFamilyId": "38580881",
+                "RelevanceScore": 456870,
+                "RepresentativePatent": "US-8197859-B2",
+                "GrantDate": "2012-06-12",
+                "RepresentativePatentTitle": "Lipolysis stimulator",
+                "OtherPatent": ["EP-2008662-B1"]
+              },
+              {
+                "PatentFamilyId": "28678222",
+                "RelevanceScore": 456870,
+                "RepresentativePatent": "US-7452695-B2",
+                "GrantDate": "2008-11-18",
+                "RepresentativePatentTitle": "Methods for increasing polypeptide production",
+                "OtherPatent": ["EP-1497444-B1", "US-6872549-B2", "JP-4414466-B2"]
+              },
+              {
+                "PatentFamilyId": "37900880",
+                "RelevanceScore": 456870,
+                "RepresentativePatent": "US-7566401-B2",
+                "GrantDate": "2009-07-28",
+                "RepresentativePatentTitle": "Process for separating and isolating xanthines, individual polar protic monomers, and polar protic oligomers"
+              },
+              {
+                "PatentFamilyId": "42828607",
+                "RelevanceScore": 456870,
+                "RepresentativePatent": "US-8568798-B2",
+                "GrantDate": "2013-10-29",
+                "RepresentativePatentTitle": "Production and extraction of procyanidins from plant cell cultures",
+                "OtherPatent": ["EP-2414509-B1", "JP-5789595-B2"]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 1794427
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Chlorogenic Acid",
+            "CooccurrenceScore": 350241,
+            "NPatentFamilies": 441,
+            "NPatents": 568,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "26135466",
+                "RelevanceScore": 534512,
+                "RepresentativePatent": "US-5702747-A",
+                "GrantDate": "1997-12-30",
+                "RepresentativePatentTitle": "Process for decaffeinating aqueous caffeine-containing extracts",
+                "OtherPatent": ["EP-0666033-B1"]
+              },
+              {
+                "PatentFamilyId": "19838267",
+                "RelevanceScore": 534512,
+                "RepresentativePatent": "US-4495211-A",
+                "GrantDate": "1985-01-22",
+                "RepresentativePatentTitle": "Process for the decaffeination of green coffee beans",
+                "OtherPatent": ["EP-0078088-B1"]
+              },
+              {
+                "PatentFamilyId": "81454139",
+                "RelevanceScore": 534512,
+                "RepresentativePatent": "US-11647768-B2",
+                "GrantDate": "2023-05-16",
+                "RepresentativePatentTitle": "Pretreated clay composition and process for selective removal of planar molecules from solutions"
+              },
+              {
+                "PatentFamilyId": "39733232",
+                "RelevanceScore": 534512,
+                "RepresentativePatent": "US-7923041-B2",
+                "GrantDate": "2011-04-12",
+                "RepresentativePatentTitle": "Compositions and methods for enhancing cognitive function"
+              },
+              {
+                "PatentFamilyId": "33434328",
+                "RelevanceScore": 534512,
+                "RepresentativePatent": "US-10238128-B2",
+                "GrantDate": "2019-03-26",
+                "RepresentativePatentTitle": "Low-mycotoxin coffee cherry products",
+                "OtherPatent": [
+                  "US-8597710-B2",
+                  "EP-1615506-B1",
+                  "US-9930900-B2",
+                  "KR-100991932-B1",
+                  "JP-4916665-B2",
+                  "EP-2759209-B1"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 439709
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "beta-D-fructose",
+            "CooccurrenceScore": 334706,
+            "NPatentFamilies": 2138,
+            "NPatents": 2986,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "22755229",
+                "RelevanceScore": 351156,
+                "RepresentativePatent": "US-6986912-B2",
+                "GrantDate": "2006-01-17",
+                "RepresentativePatentTitle": "Peanut powder compositions and methods of making same",
+                "OtherPatent": ["US-6716471-B2"]
+              },
+              {
+                "PatentFamilyId": "48192853",
+                "RelevanceScore": 351156,
+                "RepresentativePatent": "US-9808497-B2",
+                "GrantDate": "2017-11-07",
+                "RepresentativePatentTitle": "Formulations of concentrated prunes and prebiotics as laxatives and dietary supplements"
+              },
+              {
+                "PatentFamilyId": "26920147",
+                "RelevanceScore": 351156,
+                "RepresentativePatent": "US-5147650-A",
+                "GrantDate": "1992-09-15",
+                "RepresentativePatentTitle": "Compositions and methods for achieving improved physiological response to exercise"
+              },
+              {
+                "PatentFamilyId": "22496401",
+                "RelevanceScore": 351156,
+                "RepresentativePatent": "US-5480657-A",
+                "GrantDate": "1996-01-02",
+                "RepresentativePatentTitle": "Composition comprising caffeine chromium and fructose for weight control and use thereof"
+              },
+              {
+                "PatentFamilyId": "25130162",
+                "RelevanceScore": 351156,
+                "RepresentativePatent": "US-6743770-B2",
+                "GrantDate": "2004-06-01",
+                "RepresentativePatentTitle": "Nutritional supplement for the management of stress"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 159832
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Atomic oxygen",
+            "CooccurrenceScore": 313581,
+            "NPatentFamilies": 3263,
+            "NPatents": 4659,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "8209860",
+                "RelevanceScore": 234832,
+                "RepresentativePatent": "US-5371221-A",
+                "GrantDate": "1994-12-06",
+                "RepresentativePatentTitle": "Process for recovery of caffeine from activated carbon",
+                "OtherPatent": ["EP-0580892-B1"]
+              },
+              {
+                "PatentFamilyId": "81455457",
+                "RelevanceScore": 234832,
+                "RepresentativePatent": "US-12251238-B2",
+                "GrantDate": "2025-03-18",
+                "RepresentativePatentTitle": "Combination table and cup with bio-signal acquisition and feedback capabilities"
+              },
+              {
+                "PatentFamilyId": "10951220",
+                "RelevanceScore": 234832,
+                "RepresentativePatent": "US-4565817-A",
+                "GrantDate": "1986-01-21",
+                "RepresentativePatentTitle": "Theophyllinyl-alkyl-oxadiazoles, process for the preparation thereof and pharmaceutical compositions containing same",
+                "OtherPatent": ["EP-0089028-B1"]
+              },
+              {
+                "PatentFamilyId": "51581315",
+                "RelevanceScore": 234832,
+                "RepresentativePatent": "US-9764872-B2",
+                "GrantDate": "2017-09-19",
+                "RepresentativePatentTitle": "Gas barrier enhancing additives and methods"
+              },
+              {
+                "PatentFamilyId": "23073875",
+                "RelevanceScore": 234832,
+                "RepresentativePatent": "US-3821430-A",
+                "GrantDate": "1974-06-28",
+                "RepresentativePatentTitle": "Coffee product and process"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 439378
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "L-Theanine",
+            "CooccurrenceScore": 311838,
+            "NPatentFamilies": 424,
+            "NPatents": 525,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "66540270",
+                "RelevanceScore": 559086,
+                "RepresentativePatent": "US-12551521-B2",
+                "GrantDate": "2026-02-17",
+                "RepresentativePatentTitle": "Compositions including pine bark extract, berryfruit extract and a source of l-theanine and uses thereof"
+              },
+              {
+                "PatentFamilyId": "23101096",
+                "RelevanceScore": 559086,
+                "RepresentativePatent": "US-5427806-A",
+                "GrantDate": "1995-06-27",
+                "RepresentativePatentTitle": "Process for making a stable green tea extract and product"
+              },
+              {
+                "PatentFamilyId": "18977004",
+                "RelevanceScore": 559086,
+                "RepresentativePatent": "US-6462051-B1",
+                "GrantDate": "2002-10-08",
+                "RepresentativePatentTitle": "Composition for reducing mental fatigue, composition for maintaining and enhancing concentration, and composition for maintaining and enhancing mental vigor",
+                "OtherPatent": ["EP-1252892-B1", "JP-3907964-B2"]
+              },
+              {
+                "PatentFamilyId": "55347136",
+                "RelevanceScore": 559086,
+                "RepresentativePatent": "US-11478001-B2",
+                "GrantDate": "2022-10-25",
+                "RepresentativePatentTitle": "Methods of administering a pre-operative carbohydrate-rich beverage composition",
+                "OtherPatent": ["US-11758929-B2"]
+              },
+              {
+                "PatentFamilyId": "26583095",
+                "RelevanceScore": 559086,
+                "RepresentativePatent": "US-5501866-A",
+                "GrantDate": "1996-03-26",
+                "RepresentativePatentTitle": "Product and method for inhibiting caffeine stimulation with theanine"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 101638830
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "sodium [(3S,4aR,6aR,6bS,8aS,11R,12R,12aS,14aR,14bR)-12-hydroxy-4,4,6a,6b,11,12,14b-heptamethyl-8a-[(2S,3R,4S,5S,6R)-3,4,5-trihydroxy-6-(hydroxymethyl)oxan-2-yl]oxycarbonyl-1,2,3,4a,5,6,7,8,9,10,11,12a,14,14a-tetradecahydropicen-3-yl] sulfate",
+            "CooccurrenceScore": 297271,
+            "NPatentFamilies": 4721,
+            "NPatents": 6831,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "22605500",
+                "RelevanceScore": 302489,
+                "RepresentativePatent": "US-6153147-A",
+                "GrantDate": "2000-11-28",
+                "RepresentativePatentTitle": "Beverage analysis sample"
+              },
+              {
+                "PatentFamilyId": "69723418",
+                "RelevanceScore": 302489,
+                "RepresentativePatent": "US-11666073-B2",
+                "GrantDate": "2023-06-06",
+                "RepresentativePatentTitle": "Deuterated caffeine and uses thereof",
+                "OtherPatent": ["US-10582716-B1", "US-10765130-B1"]
+              },
+              {
+                "PatentFamilyId": "83194447",
+                "RelevanceScore": 302489,
+                "RepresentativePatent": "US-12194046-B2",
+                "GrantDate": "2025-01-14",
+                "RepresentativePatentTitle": "D9-caffeine compositions and uses thereof"
+              },
+              {
+                "PatentFamilyId": "47681990",
+                "RelevanceScore": 302489,
+                "RepresentativePatent": "EP-2675293-B1",
+                "GrantDate": "2016-04-13",
+                "RepresentativePatentTitle": "Puree compositions having specific carbohydrate ratios and methods for using same",
+                "OtherPatent": ["EP-2675292-B1"]
+              },
+              {
+                "PatentFamilyId": "83279635",
+                "RelevanceScore": 302489,
+                "RepresentativePatent": "KR-102441481-B1",
+                "GrantDate": "2022-09-08",
+                "RepresentativePatentTitle": "Manufacturing method of low-caffeine black barley coffee using black barley extract and black barley coffee prepared by the manufacturing method"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 440995
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "(+)-Lactose",
+            "CooccurrenceScore": 292601,
+            "NPatentFamilies": 3929,
+            "NPatents": 5747,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "32598066",
+                "RelevanceScore": 387803,
+                "RepresentativePatent": "EP-1575380-B1",
+                "GrantDate": "2008-09-10",
+                "RepresentativePatentTitle": "Meat products comprising caffeine"
+              },
+              {
+                "PatentFamilyId": "61004097",
+                "RelevanceScore": 387803,
+                "RepresentativePatent": "KR-101817151-B1",
+                "GrantDate": "2018-01-11",
+                "RepresentativePatentTitle": "The process of fast fermented coffee and its products"
+              },
+              {
+                "PatentFamilyId": "15729701",
+                "RelevanceScore": 277002,
+                "RepresentativePatent": "US-5629316-A",
+                "GrantDate": "1997-05-13",
+                "RepresentativePatentTitle": "Stabilized solid pharmaceutical preparation and method of producing the same"
+              },
+              {
+                "PatentFamilyId": "24382583",
+                "RelevanceScore": 197858,
+                "RepresentativePatent": "US-4564525-A",
+                "GrantDate": "1986-01-14",
+                "RepresentativePatentTitle": "Confection products"
+              },
+              {
+                "PatentFamilyId": "61187254",
+                "RelevanceScore": 176274,
+                "RepresentativePatent": "EP-3749286-B1",
+                "GrantDate": "2024-10-23",
+                "RepresentativePatentTitle": "A pharmaceutical composition comprising metamizole, drotaverine, and caffeine"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 14985
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "alpha-Tocopherol",
+            "CooccurrenceScore": 280398,
+            "NPatentFamilies": 1430,
+            "NPatents": 1924,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "62020351",
+                "RelevanceScore": 367153,
+                "RepresentativePatent": "US-10828515-B2",
+                "GrantDate": "2020-11-10",
+                "RepresentativePatentTitle": "Compositions containing phenolic compounds having synergistic antioxidant benefits"
+              },
+              {
+                "PatentFamilyId": "49380354",
+                "RelevanceScore": 367153,
+                "RepresentativePatent": "US-9770047-B2",
+                "GrantDate": "2017-09-26",
+                "RepresentativePatentTitle": "Perilla seed composition"
+              },
+              {
+                "PatentFamilyId": "9357552",
+                "RelevanceScore": 367153,
+                "RepresentativePatent": "US-4938962-A",
+                "GrantDate": "1990-07-03",
+                "RepresentativePatentTitle": "Heterogeneous topical compositions having a base of microgranules of caffeine and/or its derivatives, which can be used as slenderizer and/or in the treatment of cellulitis, as well as their preparation"
+              },
+              {
+                "PatentFamilyId": "27130544",
+                "RelevanceScore": 367153,
+                "RepresentativePatent": "US-6013290-A",
+                "GrantDate": "2000-01-11",
+                "RepresentativePatentTitle": "Assemblage of nutrient beverages and regimen for enhancing convenience, instruction, and compliance with exercise supplementation"
+              },
+              {
+                "PatentFamilyId": "52740380",
+                "RelevanceScore": 367153,
+                "RepresentativePatent": "US-10166177-B2",
+                "GrantDate": "2019-01-01",
+                "RepresentativePatentTitle": "Silk protein fragment compositions and articles manufactured therefrom"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 65064
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Epigallocatechin Gallate",
+            "CooccurrenceScore": 266891,
+            "NPatentFamilies": 592,
+            "NPatents": 761,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "25431460",
+                "RelevanceScore": 518363,
+                "RepresentativePatent": "US-5391568-A",
+                "GrantDate": "1995-02-21",
+                "RepresentativePatentTitle": "Inhibition of lung tumorigenesis by administration of a polyphenol"
+              },
+              {
+                "PatentFamilyId": "9540842",
+                "RelevanceScore": 518363,
+                "RepresentativePatent": "US-6814986-B1",
+                "GrantDate": "2004-11-09",
+                "RepresentativePatentTitle": "Composition for treating obesity and esthetic treatment process",
+                "OtherPatent": ["US-6830765-B2", "EP-1098657-B1"]
+              },
+              {
+                "PatentFamilyId": "58188339",
+                "RelevanceScore": 518363,
+                "RepresentativePatent": "US-10813938-B2",
+                "GrantDate": "2020-10-27",
+                "RepresentativePatentTitle": "Polymorphs of cocrystals of epigallocatechin gallate and caffeine"
+              },
+              {
+                "PatentFamilyId": "41698082",
+                "RelevanceScore": 518363,
+                "RepresentativePatent": "US-8328881-B2",
+                "GrantDate": "2012-12-11",
+                "RepresentativePatentTitle": "Hair treatment composition"
+              },
+              {
+                "PatentFamilyId": "26680102",
+                "RelevanceScore": 518363,
+                "RepresentativePatent": "US-6210679-B1",
+                "GrantDate": "2001-04-03",
+                "RepresentativePatentTitle": "Method for isolation of caffeine-free catechins from green tea"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 54712606
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "(R)-3,4-Dihydroxy-5-(hydroxymethyl)furan-2(5H)-one",
+            "CooccurrenceScore": 265380,
+            "NPatentFamilies": 1774,
+            "NPatents": 2262,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "14835549",
+                "RelevanceScore": 483436,
+                "RepresentativePatent": "JP-3101567-B2",
+                "GrantDate": "2000-10-23",
+                "RepresentativePatentTitle": "Manufacturing method of tea leaf extract powder"
+              },
+              {
+                "PatentFamilyId": "71400158",
+                "RelevanceScore": 483436,
+                "RepresentativePatent": "KR-102126496-B1",
+                "GrantDate": "2020-06-25",
+                "RepresentativePatentTitle": "System and method for managing genetic characterstic of body and disease"
+              },
+              {
+                "PatentFamilyId": "51737408",
+                "RelevanceScore": 483436,
+                "RepresentativePatent": "KR-101454668-B1",
+                "GrantDate": "2014-10-28",
+                "RepresentativePatentTitle": "Coffee drink composition containing a steaming coffee extract and a low-temperature coffee extract, and method of preparing the same"
+              },
+              {
+                "PatentFamilyId": "47837388",
+                "RelevanceScore": 246651,
+                "RepresentativePatent": "KR-101392947-B1",
+                "GrantDate": "2014-05-12",
+                "RepresentativePatentTitle": "Microprojection massage patch comprising fibers and method of making same"
+              },
+              {
+                "PatentFamilyId": "29265911",
+                "RelevanceScore": 241718,
+                "RepresentativePatent": "EP-1534359-B1",
+                "GrantDate": "2009-04-29",
+                "RepresentativePatentTitle": "Device for removing protein-bound substances",
+                "OtherPatent": ["EP-1867354-B1", "JP-4417832-B2"]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 1983
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Acetaminophen",
+            "CooccurrenceScore": 263847,
+            "NPatentFamilies": 1623,
+            "NPatents": 2351,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "36940135",
+                "RelevanceScore": 405262,
+                "RepresentativePatent": "US-5296241-A",
+                "GrantDate": "1994-03-22",
+                "RepresentativePatentTitle": "Therapeutic composition and method of using same for treatment of hangover"
+              },
+              {
+                "PatentFamilyId": "26842539",
+                "RelevanceScore": 405262,
+                "RepresentativePatent": "US-6642243-B1",
+                "GrantDate": "2003-11-04",
+                "RepresentativePatentTitle": "Migraine medicine and method for treating same"
+              },
+              {
+                "PatentFamilyId": "24167164",
+                "RelevanceScore": 405262,
+                "RepresentativePatent": "US-4466960-A",
+                "GrantDate": "1984-08-21",
+                "RepresentativePatentTitle": "Analgesic-diuretic compositions"
+              },
+              {
+                "PatentFamilyId": "24730572",
+                "RelevanceScore": 405262,
+                "RepresentativePatent": "US-4049803-A",
+                "GrantDate": "1977-09-20",
+                "RepresentativePatentTitle": "Augmentation of blood levels of aspirin"
+              },
+              {
+                "PatentFamilyId": "29782531",
+                "RelevanceScore": 405262,
+                "RepresentativePatent": "US-7074440-B2",
+                "GrantDate": "2006-07-11",
+                "RepresentativePatentTitle": "Compositions and methods for body weight loss"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 107526
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "(2R,3S,4R,5R)-2,3,4,5,6-pentahydroxyhexanal",
+            "CooccurrenceScore": 254024,
+            "NPatentFamilies": 675,
+            "NPatents": 894,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "26920147",
+                "RelevanceScore": 278060,
+                "RepresentativePatent": "US-5147650-A",
+                "GrantDate": "1992-09-15",
+                "RepresentativePatentTitle": "Compositions and methods for achieving improved physiological response to exercise"
+              },
+              {
+                "PatentFamilyId": "9453249",
+                "RelevanceScore": 278060,
+                "RepresentativePatent": "US-5728393-A",
+                "GrantDate": "1998-03-17",
+                "RepresentativePatentTitle": "Process for combating adiposity and compositions which may be used for this purpose",
+                "OtherPatent": ["US-5916579-A", "EP-0655235-B1"]
+              },
+              {
+                "PatentFamilyId": "22755229",
+                "RelevanceScore": 278060,
+                "RepresentativePatent": "US-6986912-B2",
+                "GrantDate": "2006-01-17",
+                "RepresentativePatentTitle": "Peanut powder compositions and methods of making same",
+                "OtherPatent": ["US-6716471-B2"]
+              },
+              {
+                "PatentFamilyId": "66096852",
+                "RelevanceScore": 278060,
+                "RepresentativePatent": "US-10952985-B2",
+                "GrantDate": "2021-03-23",
+                "RepresentativePatentTitle": "Chlorogenic acid composition for the treatment of metabolic disorders",
+                "OtherPatent": ["US-11752124-B2"]
+              },
+              {
+                "PatentFamilyId": "93117121",
+                "RelevanceScore": 278060,
+                "RepresentativePatent": "US-12332178-B1",
+                "GrantDate": "2025-06-17",
+                "RepresentativePatentTitle": "Method and apparatus for Raman signal analysis",
+                "OtherPatent": ["US-12287291-B1"]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 370
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Gallic Acid",
+            "CooccurrenceScore": 253962,
+            "NPatentFamilies": 499,
+            "NPatents": 677,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "26817639",
+                "RelevanceScore": 457974,
+                "RepresentativePatent": "US-6413570-B1",
+                "GrantDate": "2002-07-02",
+                "RepresentativePatentTitle": "Tea concentrate"
+              },
+              {
+                "PatentFamilyId": "9540842",
+                "RelevanceScore": 457974,
+                "RepresentativePatent": "US-6814986-B1",
+                "GrantDate": "2004-11-09",
+                "RepresentativePatentTitle": "Composition for treating obesity and esthetic treatment process",
+                "OtherPatent": ["US-6830765-B2", "EP-1098657-B1"]
+              },
+              {
+                "PatentFamilyId": "56701594",
+                "RelevanceScore": 457974,
+                "RepresentativePatent": "US-10172371-B2",
+                "GrantDate": "2019-01-08",
+                "RepresentativePatentTitle": "Green tea extract composition"
+              },
+              {
+                "PatentFamilyId": "52279810",
+                "RelevanceScore": 457974,
+                "RepresentativePatent": "US-9750275-B2",
+                "GrantDate": "2017-09-05",
+                "RepresentativePatentTitle": "Packed beverage"
+              },
+              {
+                "PatentFamilyId": "38458836",
+                "RelevanceScore": 457974,
+                "RepresentativePatent": "US-9808023-B2",
+                "GrantDate": "2017-11-07",
+                "RepresentativePatentTitle": "Process for producing purified tea extract",
+                "OtherPatent": ["EP-1989943-B1"]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 163030431
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "6-(3,6-Dihydroxy-10,13-dimethyl-16-oxo-1,2,3,4,5,6,7,8,9,11,12,14,15,17-tetradecahydrocyclopenta[a]phenanthren-17-yl)-2-methyl-5-oxoheptanoic acid",
+            "CooccurrenceScore": 251262,
+            "NPatentFamilies": 369,
+            "NPatents": 459,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "66096852",
+                "RelevanceScore": 639399,
+                "RepresentativePatent": "US-10952985-B2",
+                "GrantDate": "2021-03-23",
+                "RepresentativePatentTitle": "Chlorogenic acid composition for the treatment of metabolic disorders"
+              },
+              {
+                "PatentFamilyId": "36941143",
+                "RelevanceScore": 639399,
+                "RepresentativePatent": "US-8309150-B2",
+                "GrantDate": "2012-11-13",
+                "RepresentativePatentTitle": "Method of producing chlorogenic acid composition"
+              },
+              {
+                "PatentFamilyId": "46261558",
+                "RelevanceScore": 639399,
+                "RepresentativePatent": "EP-0256104-B1",
+                "GrantDate": "1989-08-23",
+                "RepresentativePatentTitle": "Coffee and process for its production",
+                "OtherPatent": ["US-5888549-A"]
+              },
+              {
+                "PatentFamilyId": "6488403",
+                "RelevanceScore": 639399,
+                "RepresentativePatent": "EP-0650328-B1",
+                "GrantDate": "1996-06-05",
+                "RepresentativePatentTitle": "Method for depleting green coffee of caffeine and chlorogenic acids"
+              },
+              {
+                "PatentFamilyId": "9532134",
+                "RelevanceScore": 532833,
+                "RepresentativePatent": "EP-0997513-B1",
+                "GrantDate": "2004-03-10",
+                "RepresentativePatentTitle": "Aqueous adhesive based on a vegetable protein extract and process for the preparation"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 162945406
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "(1R,3S,4R,5R)-1,3,4-trihydroxy-5-[3-(4-hydroxyphenyl)prop-2-enoyloxy]cyclohexane-1-carboxylic acid",
+            "CooccurrenceScore": 248316,
+            "NPatentFamilies": 368,
+            "NPatents": 456,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "66096852",
+                "RelevanceScore": 642203,
+                "RepresentativePatent": "US-10952985-B2",
+                "GrantDate": "2021-03-23",
+                "RepresentativePatentTitle": "Chlorogenic acid composition for the treatment of metabolic disorders"
+              },
+              {
+                "PatentFamilyId": "36941143",
+                "RelevanceScore": 642203,
+                "RepresentativePatent": "US-8309150-B2",
+                "GrantDate": "2012-11-13",
+                "RepresentativePatentTitle": "Method of producing chlorogenic acid composition"
+              },
+              {
+                "PatentFamilyId": "46261558",
+                "RelevanceScore": 642203,
+                "RepresentativePatent": "EP-0256104-B1",
+                "GrantDate": "1989-08-23",
+                "RepresentativePatentTitle": "Coffee and process for its production",
+                "OtherPatent": ["US-5888549-A"]
+              },
+              {
+                "PatentFamilyId": "6488403",
+                "RelevanceScore": 642203,
+                "RepresentativePatent": "EP-0650328-B1",
+                "GrantDate": "1996-06-05",
+                "RepresentativePatentTitle": "Method for depleting green coffee of caffeine and chlorogenic acids"
+              },
+              {
+                "PatentFamilyId": "9532134",
+                "RelevanceScore": 535169,
+                "RepresentativePatent": "EP-0997513-B1",
+                "GrantDate": "2004-03-10",
+                "RepresentativePatentTitle": "Aqueous adhesive based on a vegetable protein extract and process for the preparation"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 162880487
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "(1R,3S,4S,5R)-3-[4-(3,4-dihydroxyphenyl)-2-oxobut-3-enyl]-1,4,5-trihydroxycyclohexane-1-carboxylic acid",
+            "CooccurrenceScore": 248233,
+            "NPatentFamilies": 364,
+            "NPatents": 452,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "66096852",
+                "RelevanceScore": 642273,
+                "RepresentativePatent": "US-10952985-B2",
+                "GrantDate": "2021-03-23",
+                "RepresentativePatentTitle": "Chlorogenic acid composition for the treatment of metabolic disorders"
+              },
+              {
+                "PatentFamilyId": "36941143",
+                "RelevanceScore": 642273,
+                "RepresentativePatent": "US-8309150-B2",
+                "GrantDate": "2012-11-13",
+                "RepresentativePatentTitle": "Method of producing chlorogenic acid composition"
+              },
+              {
+                "PatentFamilyId": "46261558",
+                "RelevanceScore": 642273,
+                "RepresentativePatent": "EP-0256104-B1",
+                "GrantDate": "1989-08-23",
+                "RepresentativePatentTitle": "Coffee and process for its production",
+                "OtherPatent": ["US-5888549-A"]
+              },
+              {
+                "PatentFamilyId": "6488403",
+                "RelevanceScore": 642273,
+                "RepresentativePatent": "EP-0650328-B1",
+                "GrantDate": "1996-06-05",
+                "RepresentativePatentTitle": "Method for depleting green coffee of caffeine and chlorogenic acids"
+              },
+              {
+                "PatentFamilyId": "9532134",
+                "RelevanceScore": 535227,
+                "RepresentativePatent": "EP-0997513-B1",
+                "GrantDate": "2004-03-10",
+                "RepresentativePatentTitle": "Aqueous adhesive based on a vegetable protein extract and process for the preparation"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 80220
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "1-Methylxanthine",
+            "CooccurrenceScore": 235436,
+            "NPatentFamilies": 377,
+            "NPatents": 516,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "25678307",
+                "RelevanceScore": 600163,
+                "RepresentativePatent": "US-5830672-A",
+                "GrantDate": "1998-11-03",
+                "RepresentativePatentTitle": "Elisa kit for the rapid determination of N-acetyltransferase (NAT2) phenotypes"
+              },
+              {
+                "PatentFamilyId": "45400163",
+                "RelevanceScore": 600163,
+                "RepresentativePatent": "US-9155741-B2",
+                "GrantDate": "2015-10-13",
+                "RepresentativePatentTitle": "Methods of using a methylxanthine compound"
+              },
+              {
+                "PatentFamilyId": "21816236",
+                "RelevanceScore": 600163,
+                "RepresentativePatent": "US-4904773-A",
+                "GrantDate": "1990-02-27",
+                "RepresentativePatentTitle": "Process for extracting methylxanthines from aqueous solutions containing same"
+              },
+              {
+                "PatentFamilyId": "26899700",
+                "RelevanceScore": 600163,
+                "RepresentativePatent": "US-3852451-A",
+                "GrantDate": "1974-12-03",
+                "RepresentativePatentTitle": "Pig growth feed composition containing methyl xanthines and salts of methyl xanthines and method of use"
+              },
+              {
+                "PatentFamilyId": "26774434",
+                "RelevanceScore": 600163,
+                "RepresentativePatent": "US-4755391-A",
+                "GrantDate": "1988-07-05",
+                "RepresentativePatentTitle": "Removal of methylxanthines from cacao materials"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "ID_1": {
+          "CID": 2519
+        },
+        "ID_2": {
+          "CID": 1123
+        },
+        "Evidence": {
+          "PatentChemicalChemical": {
+            "NeighborName": "Taurine",
+            "CooccurrenceScore": 234066,
+            "NPatentFamilies": 838,
+            "NPatents": 1131,
+            "PatentFamily": [
+              {
+                "PatentFamilyId": "34837782",
+                "RelevanceScore": 444248,
+                "RepresentativePatent": "US-7148192-B2",
+                "GrantDate": "2006-12-12",
+                "RepresentativePatentTitle": "Neuroprotective dietary supplement",
+                "OtherPatent": ["US-7151088-B2", "EP-1708731-B1"]
+              },
+              {
+                "PatentFamilyId": "73857103",
+                "RelevanceScore": 444248,
+                "RepresentativePatent": "US-12527337-B2",
+                "GrantDate": "2026-01-20",
+                "RepresentativePatentTitle": "Facility for producing an aqueous food product and its use and method for producing aqueous food products",
+                "OtherPatent": ["EP-4018838-B1"]
+              },
+              {
+                "PatentFamilyId": "68765291",
+                "RelevanceScore": 444248,
+                "RepresentativePatent": "US-10729274-B2",
+                "GrantDate": "2020-08-04",
+                "RepresentativePatentTitle": "Cold brew compositions and methods"
+              },
+              {
+                "PatentFamilyId": "69228146",
+                "RelevanceScore": 444248,
+                "RepresentativePatent": "US-10987391-B2",
+                "GrantDate": "2021-04-27",
+                "RepresentativePatentTitle": "Method of agglomerating cannabis extract with energizing consumables"
+              },
+              {
+                "PatentFamilyId": "43569281",
+                "RelevanceScore": 444248,
+                "RepresentativePatent": "US-9414615-B2",
+                "GrantDate": "2016-08-16",
+                "RepresentativePatentTitle": "Gel-based compositions and methods of making same",
+                "OtherPatent": ["EP-2525672-B1"]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

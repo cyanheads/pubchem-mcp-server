@@ -28,6 +28,10 @@ describe('propertyNameSchema', () => {
     expect(propertyNameSchema.safeParse(sent)).toEqual({ success: true, data: read });
   });
 
+  it.each(['PatentCount', 'PatentFamilyCount', 'LiteratureCount'])('accepts %s (#118)', (name) => {
+    expect(propertyNameSchema.safeParse(name)).toEqual({ success: true, data: name });
+  });
+
   it.each<[string, unknown]>([
     ['an unknown name', 'AbsoluteSMILES'],
     ['a lowercase current name', 'smiles'],

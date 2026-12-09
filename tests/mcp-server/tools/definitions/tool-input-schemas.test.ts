@@ -325,7 +325,7 @@ const fieldsAdvertisedByteForByte = [
     'properties',
     {
       description:
-        "Properties to retrieve. Defaults to a core set: Title (PubChem's display name: the common name when the record has one, otherwise often the IUPAC name or a depositor ID; absent on some records), MolecularFormula, MolecularWeight, IUPACName, CanonicalSMILES, IsomericSMILES, InChIKey, XLogP, TPSA, HBondDonorCount, HBondAcceptorCount, RotatableBondCount, HeavyAtomCount, Charge, Complexity.",
+        "Properties to retrieve. Defaults to a core set: Title (PubChem's display name: the common name when the record has one, otherwise often the IUPAC name or a depositor ID; absent on some records), MolecularFormula, MolecularWeight, IUPACName, CanonicalSMILES, IsomericSMILES, InChIKey, XLogP, TPSA, HBondDonorCount, HBondAcceptorCount, RotatableBondCount, HeavyAtomCount, Charge, Complexity. Opt-in beyond it: PatentCount, PatentFamilyCount, and LiteratureCount, the number of patent documents, unique patent families, and articles PubChem links to the compound (its own counts, which can differ from the PatentID and PubMedID lists of pubchem_get_compound_xrefs).",
       type: 'array',
       items: { type: 'string', enum: [...COMPOUND_PROPERTIES] },
     },
@@ -335,7 +335,7 @@ const fieldsAdvertisedByteForByte = [
     'properties',
     {
       description:
-        'Optional: fetch these properties for each result, avoiding a follow-up details call. E.g. ["MolecularFormula", "MolecularWeight", "CanonicalSMILES"].',
+        'Optional: fetch these properties for each result, avoiding a follow-up details call. E.g. ["MolecularFormula", "MolecularWeight", "CanonicalSMILES"]. PatentCount, PatentFamilyCount, and LiteratureCount give the number of patent documents, unique patent families, and articles PubChem links to each compound (its own counts, which can differ from the PatentID and PubMedID lists of pubchem_get_compound_xrefs).',
       type: 'array',
       items: { type: 'string', enum: [...COMPOUND_PROPERTIES] },
     },

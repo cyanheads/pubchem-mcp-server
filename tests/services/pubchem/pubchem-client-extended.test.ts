@@ -1397,6 +1397,51 @@ describe('PubChemClient.getXrefs', () => {
 
     expect(await new PubChemClient().getXrefs(2244, 'PatentID')).toEqual([]);
   });
+
+  /** A SourceName response: one depositor name per substance record, in PubChem's order. */
+  const sourceNames = (...names: string[]) =>
+    jsonResponse({ InformationList: { Information: [{ CID: 14671316, SourceName: names }] } });
+
+  it('lists each SourceName depositor once, at its first position, as served (#114)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      sourceNames(
+        'ChemTik',
+        'MolGenie',
+        'LKT Laboratories, Inc. ',
+        'MolGenie',
+        'EPA DSSTox',
+        'LKT Laboratories, Inc. ',
+        'ChemTik',
+      ),
+    );
+
+    expect(await new PubChemClient().getXrefs(14671316, 'SourceName')).toEqual([
+      'ChemTik',
+      'MolGenie',
+      'LKT Laboratories, Inc. ',
+      'EPA DSSTox',
+    ]);
+  });
+
+  it('drops only exact SourceName repeats: names differing in case or edge whitespace stay apart', async () => {
+    fetchMock.mockResolvedValueOnce(sourceNames('MolGenie', 'molgenie', 'MolGenie '));
+
+    expect(await new PubChemClient().getXrefs(14671316, 'SourceName')).toEqual([
+      'MolGenie',
+      'molgenie',
+      'MolGenie ',
+    ]);
+  });
+
+  it('keeps a repeat in any other type as PubChem serves it', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        InformationList: { Information: [{ CID: 2244, RN: ['50-78-2', '50-78-2'] }] },
+      }),
+    );
+
+    expect(await new PubChemClient().getXrefs(2244, 'RN')).toEqual(['50-78-2', '50-78-2']);
+  });
 });
 
 /**
@@ -1695,39 +1740,200 @@ describe('PubChemClient.getHeadingXrefs — CAS and EC from PUG View (#77)', () 
 
 // ── getSynonyms ───────────────────────────────────────────────────────
 
-describe('PubChemClient.getSynonyms', () => {
-  it('returns synonym list from response', async () => {
+/** Bodies follow PUG REST's synonyms answers (2026-12-09): one entry per CID sent, in request
+ * order, keyed by `CID`; a CID with no synonym or no record comes back as its CID alone, and a
+ * batch where no CID has a synonym draws 404 "No synonyms found for the given CID(s)". */
+describe('PubChemClient.getSynonyms (#119)', () => {
+  const PUG = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug';
+  const range = (n: number): number[] => Array.from({ length: n }, (_, i) => i + 1);
+  const NO_SYNONYMS = {
+    Fault: { Code: 'PUGREST.NotFound', Message: 'No synonyms found for the given CID(s)' },
+  };
+
+  /** A synonyms answer listing one synonym for each CID in `cids`. */
+  const listing = (cids: number[]) =>
+    jsonResponse({
+      InformationList: { Information: cids.map((CID) => ({ CID, Synonym: [`name ${CID}`] })) },
+    });
+
+  /** The one request made: its URL, method, and `cid` form field. */
+  function onlyRequest(): { url: string; method: string; cidField: string | null } {
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [input, init] = fetchMock.mock.calls[0]!;
+    return {
+      url: String(input),
+      method: init?.method ?? 'GET',
+      cidField: init?.body === undefined ? null : new URLSearchParams(String(init.body)).get('cid'),
+    };
+  }
+
+  it('reads each CID’s synonyms by the CID its entry names, from one GET', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({
         InformationList: {
           Information: [
-            {
-              CID: 2244,
-              Synonym: ['Aspirin', 'Acetylsalicylic acid', 'ASA', '2-acetoxybenzoic acid'],
-            },
+            { CID: 2244, Synonym: ['aspirin', 'ACETYLSALICYLIC ACID', '50-78-2'] },
+            { CID: 999999999 },
+            { CID: 2519, Synonym: ['caffeine', '58-08-2'] },
           ],
         },
       }),
     );
 
-    const client = new PubChemClient();
-    const synonyms = await client.getSynonyms(2244);
+    const synonyms = await new PubChemClient().getSynonyms([2244, 999999999, 2519]);
 
-    expect(synonyms).toContain('Aspirin');
-    expect(synonyms).toContain('Acetylsalicylic acid');
-    expect(synonyms).toHaveLength(4);
+    expect(synonyms).toEqual(
+      new Map([
+        [2244, ['aspirin', 'ACETYLSALICYLIC ACID', '50-78-2']],
+        [2519, ['caffeine', '58-08-2']],
+      ]),
+    );
+    expect(onlyRequest()).toEqual({
+      url: `${PUG}/compound/cid/2244,999999999,2519/synonyms/JSON`,
+      method: 'GET',
+      cidField: null,
+    });
   });
 
   it.each([
-    ['PubChem answers 404', () => textResponse('Not Found', 404)],
+    [50, 'GET', `${PUG}/compound/cid/${range(50).join(',')}/synonyms/JSON`, null],
+    [51, 'POST', `${PUG}/compound/cid/synonyms/JSON`, range(51).join(',')],
+    [100, 'POST', `${PUG}/compound/cid/synonyms/JSON`, range(100).join(',')],
+  ])('sends %i CIDs as one %s', async (count, method, url, cidField) => {
+    fetchMock.mockResolvedValueOnce(listing(range(count)));
+
+    const synonyms = await new PubChemClient().getSynonyms(range(count));
+
+    expect(onlyRequest()).toEqual({ url, method, cidField });
+    expect(synonyms.size).toBe(count);
+    expect(synonyms.get(count)).toEqual([`name ${count}`]);
+  });
+
+  it('sends each CID once, and nothing for no CIDs', async () => {
+    fetchMock.mockResolvedValueOnce(listing([2244, 702]));
+    const client = new PubChemClient();
+
+    expect(await client.getSynonyms([])).toEqual(new Map());
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await client.getSynonyms([2244, 2244, 702]);
+    expect(onlyRequest().url).toBe(`${PUG}/compound/cid/2244,702/synonyms/JSON`);
+  });
+
+  it.each([
+    ['listed as its CID alone', { CID: 176721110 }],
+    ['listed with an empty Synonym array', { CID: 176721110, Synonym: [] }],
+  ])('gives a CID %s no entry', async (_label, entry) => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        InformationList: { Information: [{ CID: 2244, Synonym: ['aspirin'] }, entry] },
+      }),
+    );
+
+    expect(await new PubChemClient().getSynonyms([2244, 176721110])).toEqual(
+      new Map([[2244, ['aspirin']]]),
+    );
+  });
+
+  it('ignores an entry for a CID it did not send, whatever the order', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        InformationList: {
+          Information: [
+            { CID: 2519, Synonym: ['caffeine'] },
+            { CID: 9, Synonym: ['not asked for'] },
+            { CID: 2244, Synonym: ['aspirin'] },
+          ],
+        },
+      }),
+    );
+
+    expect(await new PubChemClient().getSynonyms([2244, 2519])).toEqual(
+      new Map([
+        [2244, ['aspirin']],
+        [2519, ['caffeine']],
+      ]),
+    );
+  });
+
+  it('reads PubChem’s 404 "No synonyms found" as no synonyms for any CID sent', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(NO_SYNONYMS, 404));
+
+    expect(await new PubChemClient().getSynonyms([176721110, 999999999])).toEqual(new Map());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     [
-      'the Synonym field is absent',
-      () => jsonResponse({ InformationList: { Information: [{ CID: 2244 }] } }),
+      'a 404 with another fault',
+      () => jsonResponse({ Fault: { Code: 'PUGREST.NotFound', Message: 'No CID found' } }, 404),
     ],
-  ])('returns an empty array when %s', async (_label, respond) => {
+    ['a 404 with no fault', () => textResponse('Not Found', 404)],
+  ])('fails %s as NotFound, never as no synonyms', async (_label, respond) => {
     fetchMock.mockResolvedValueOnce(respond());
 
-    expect(await new PubChemClient().getSynonyms(2244)).toEqual([]);
+    await expect(new PubChemClient().getSynonyms([2244])).rejects.toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('as the call’s own request', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Settles a call while fake timers drive its retry backoff. */
+    async function settled<T>(call: Promise<T>): Promise<T | McpError> {
+      const outcome = call.catch((error: McpError) => error);
+      await vi.runAllTimersAsync();
+      return outcome;
+    }
+
+    it.each([
+      ['one CID, sent as a GET', [2244]],
+      ['51 CIDs, sent as a POST', range(51)],
+    ])('retries a 503 once for %s, then reads the answer', async (_label, cids) => {
+      fetchMock
+        .mockResolvedValueOnce(textResponse('Service Unavailable', 503))
+        .mockResolvedValueOnce(listing(cids));
+
+      const synonyms = await settled(new PubChemClient().getSynonyms(cids));
+
+      expect(synonyms).toBeInstanceOf(Map);
+      expect((synonyms as Map<number, string[]>).size).toBe(cids.length);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['a body that is not JSON', '<html>busy</html>'],
+      ['no InformationList', {}],
+      ['a fault envelope sent with HTTP 200', NO_SYNONYMS],
+      ['a CID that is not a number', { InformationList: { Information: [{ CID: '2244' }] } }],
+      [
+        'a Synonym field that is not an array',
+        { InformationList: { Information: [{ CID: 2244, Synonym: 'aspirin' }] } },
+      ],
+      [
+        'a synonym that is not a string',
+        { InformationList: { Information: [{ CID: 2244, Synonym: ['aspirin', 7] }] } },
+      ],
+    ])('fails a 200 holding %s as unreadable, after its retry', async (_label, body) => {
+      fetchMock.mockImplementation(async () =>
+        typeof body === 'string' ? textResponse(body) : jsonResponse(body),
+      );
+
+      const error = await settled(new PubChemClient().getSynonyms([2244]));
+
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        message: 'PubChem sent a response that could not be read. Retry shortly.',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
   });
 });
 
@@ -2175,7 +2381,7 @@ describe('PubChemClient — HTTP error handling', () => {
     );
 
     const client = new PubChemClient();
-    await expect(client.getSynonyms(0)).rejects.toThrow();
+    await expect(client.getSynonyms([0])).rejects.toThrow();
   });
 
   it('retries once on 503 then succeeds', async () => {
@@ -2188,9 +2394,9 @@ describe('PubChemClient — HTTP error handling', () => {
     );
 
     const client = new PubChemClient();
-    const synonyms = await client.getSynonyms(2244);
+    const synonyms = await client.getSynonyms([2244]);
 
-    expect(synonyms).toContain('Aspirin');
+    expect(synonyms.get(2244)).toContain('Aspirin');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   }, 10_000);
 
@@ -2200,7 +2406,7 @@ describe('PubChemClient — HTTP error handling', () => {
       .mockResolvedValueOnce(textResponse('Service Unavailable', 503));
 
     const client = new PubChemClient();
-    await expect(client.getSynonyms(2244)).rejects.toThrow();
+    await expect(client.getSynonyms([2244])).rejects.toThrow();
   }, 10_000);
 
   it('parses plain-text fault response format', async () => {
@@ -2212,7 +2418,7 @@ describe('PubChemClient — HTTP error handling', () => {
     );
 
     const client = new PubChemClient();
-    await expect(client.getSynonyms(2244)).rejects.toThrow();
+    await expect(client.getSynonyms([2244])).rejects.toThrow();
   });
 });
 

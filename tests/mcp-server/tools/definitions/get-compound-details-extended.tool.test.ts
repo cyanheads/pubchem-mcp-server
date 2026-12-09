@@ -121,6 +121,7 @@ describe('getCompoundDetails handler — drug-likeness edge cases', () => {
     mockClient.getProperties.mockResolvedValueOnce([
       {
         CID: 1,
+        MolecularFormula: 'C30H34N2O6',
         MolecularWeight: 510, // over 500 limit
         XLogP: 1.0,
         HBondDonorCount: 1,
@@ -142,6 +143,7 @@ describe('getCompoundDetails handler — drug-likeness edge cases', () => {
     mockClient.getProperties.mockResolvedValueOnce([
       {
         CID: 1,
+        MolecularFormula: 'C36H40N2O7',
         MolecularWeight: 600, // violation
         XLogP: 6, // violation
         HBondDonorCount: 1,
@@ -163,6 +165,7 @@ describe('getCompoundDetails handler — drug-likeness edge cases', () => {
     mockClient.getProperties.mockResolvedValueOnce([
       {
         CID: 1,
+        MolecularFormula: 'C18H24N2O2',
         MolecularWeight: 300,
         XLogP: 1,
         HBondDonorCount: 1,
@@ -181,9 +184,9 @@ describe('getCompoundDetails handler — drug-likeness edge cases', () => {
 });
 
 describe('getCompoundDetails handler — synonyms edge cases', () => {
-  it('returns empty synonyms when client returns empty array', async () => {
+  it('returns empty synonyms when the client returns none for the CID', async () => {
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
-    mockClient.getSynonyms.mockResolvedValueOnce([]);
+    mockClient.getSynonyms.mockResolvedValueOnce(new Map());
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({ cids: [2244], includeSynonyms: true });
     const result = await getCompoundDetails.handler(input, ctx);
@@ -195,16 +198,19 @@ describe('getCompoundDetails handler — synonyms edge cases', () => {
     const cids = Array.from({ length: 12 }, (_, i) => i + 1);
     const propertyRows = cids.map((cid) => ({ CID: cid, MolecularFormula: 'C1H1' }));
     mockClient.getProperties.mockResolvedValueOnce(propertyRows);
-    for (let i = 0; i < 12; i++) {
-      mockClient.getSynonyms.mockResolvedValueOnce([`Synonym${i}`]);
-    }
+    mockClient.getSynonyms.mockResolvedValueOnce(
+      new Map(cids.map((cid) => [cid, [`Synonym${cid}`]])),
+    );
 
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({ cids, includeSynonyms: true });
-    await getCompoundDetails.handler(input, ctx);
+    const result = await getCompoundDetails.handler(input, ctx);
 
-    // Synonyms NOT capped at 10 (only descriptions/classification are)
-    expect(mockClient.getSynonyms).toHaveBeenCalledTimes(12);
+    // Synonyms NOT capped at 10 (only descriptions/classification are), and one request (#119)
+    expect(mockClient.getSynonyms).toHaveBeenCalledTimes(1);
+    expect(mockClient.getSynonyms).toHaveBeenCalledWith(cids, expect.any(AbortSignal));
+    expect(mockClient.getSynonyms.mock.calls[0]?.[1]).toBe(ctx.signal);
+    expect(result.compounds.map((c) => c.synonyms)).toEqual(cids.map((cid) => [`Synonym${cid}`]));
   });
 });
 
@@ -298,7 +304,7 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
 
   it('returns the synonym slice starting at synonymOffset', async () => {
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
-    mockClient.getSynonyms.mockResolvedValueOnce(synonyms);
+    mockClient.getSynonyms.mockResolvedValueOnce(new Map([[2244, synonyms]]));
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244],
@@ -328,7 +334,7 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
     const seen: string[] = [];
     for (let synonymOffset = 0; synonymOffset < 30; synonymOffset += 12) {
       mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
-      mockClient.getSynonyms.mockResolvedValueOnce(synonyms);
+      mockClient.getSynonyms.mockResolvedValueOnce(new Map([[2244, synonyms]]));
       const ctx = createMockContext();
       const input = getCompoundDetails.input.parse({
         cids: [2244],
@@ -345,7 +351,7 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
 
   it('marks the last synonym page as complete', async () => {
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
-    mockClient.getSynonyms.mockResolvedValueOnce(synonyms);
+    mockClient.getSynonyms.mockResolvedValueOnce(new Map([[2244, synonyms]]));
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244],
@@ -367,9 +373,12 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
       { CID: 2244, MolecularFormula: 'C9H8O4' },
       { CID: 3672, MolecularFormula: 'C13H18O2' },
     ]);
-    mockClient.getSynonyms
-      .mockResolvedValueOnce(['a', 'b', 'c'])
-      .mockResolvedValueOnce(['d', 'e', 'f', 'g']);
+    mockClient.getSynonyms.mockResolvedValueOnce(
+      new Map([
+        [2244, ['a', 'b', 'c']],
+        [3672, ['d', 'e', 'f', 'g']],
+      ]),
+    );
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244, 3672],
@@ -392,7 +401,12 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
       { CID: 2244, MolecularFormula: 'C9H8O4' },
       { CID: 3672, MolecularFormula: 'C13H18O2' },
     ]);
-    mockClient.getSynonyms.mockResolvedValueOnce(['a', 'b']).mockResolvedValueOnce(synonyms);
+    mockClient.getSynonyms.mockResolvedValueOnce(
+      new Map([
+        [2244, ['a', 'b']],
+        [3672, synonyms],
+      ]),
+    );
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244, 3672],
@@ -410,7 +424,7 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
   it('pages descriptions independently of synonyms', async () => {
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
     mockClient.getDescription.mockResolvedValueOnce(descriptions);
-    mockClient.getSynonyms.mockResolvedValueOnce(['a', 'b']);
+    mockClient.getSynonyms.mockResolvedValueOnce(new Map([[2244, ['a', 'b']]]));
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244],
@@ -737,7 +751,7 @@ describe('getCompoundDetails format — additional cases', () => {
     );
   });
 
-  it('renders isomeric SMILES only when different from canonical', () => {
+  it('renders isomeric SMILES beside a different canonical one', () => {
     const blocks = getCompoundDetails.format!({
       compounds: [
         {
@@ -755,7 +769,7 @@ describe('getCompoundDetails format — additional cases', () => {
     expect(text).toContain('Isomeric SMILES:');
   });
 
-  it('omits isomeric SMILES when same as canonical', () => {
+  it('renders isomeric SMILES even when it equals canonical', () => {
     const blocks = getCompoundDetails.format!({
       compounds: [
         {
@@ -769,7 +783,8 @@ describe('getCompoundDetails format — additional cases', () => {
       ],
     });
     const text = (blocks[0]! as { type: 'text'; text: string }).text;
-    expect(text).not.toContain('Isomeric SMILES:');
+    expect(readTrailerValue(text, 'Canonical SMILES')).toBe('CCC');
+    expect(readTrailerValue(text, 'Isomeric SMILES')).toBe('CCC');
   });
 });
 
@@ -811,7 +826,7 @@ describe('getCompoundDetails — security', () => {
     const rawSynonym = '**pwned**';
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
     mockClient.getDescription.mockResolvedValueOnce([{ source: 'DrugBank', text: rawDescription }]);
-    mockClient.getSynonyms.mockResolvedValueOnce([rawSynonym, 'Aspirin']);
+    mockClient.getSynonyms.mockResolvedValueOnce(new Map([[2244, [rawSynonym, 'Aspirin']]]));
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244],
@@ -901,7 +916,15 @@ function meshText(meshClasses: MeshClass[]): string {
 
 describe('getCompoundDetails content[] renders copy-back values as code literals (#88)', () => {
   /** Labels of the lines that carry one copy-back property each. */
-  const LABELS = ['Title', 'IUPAC Name', 'Formula', 'Canonical SMILES', 'InChIKey', 'InChI'];
+  const LABELS = [
+    'Title',
+    'IUPAC Name',
+    'Formula',
+    'Canonical SMILES',
+    'Isomeric SMILES',
+    'InChIKey',
+    'InChI',
+  ];
 
   it.each(READ_BACK_FUZZ)(
     'reads %s back as written on every copy-back line',
@@ -911,20 +934,15 @@ describe('getCompoundDetails content[] renders copy-back values as code literals
         IUPACName: value,
         MolecularFormula: value,
         CanonicalSMILES: value,
+        IsomericSMILES: value,
         InChIKey: value,
         InChI: value,
       };
-      // The isomeric line renders only beside a different canonical one, so it gets a compound.
-      mockClient.getProperties.mockResolvedValueOnce([
-        { CID: 1, ...first },
-        { CID: 2, IsomericSMILES: value },
-      ]);
-      mockClient.getSynonyms.mockImplementation(async (cid: number) =>
-        cid === 1 ? [value, 'aspirin'] : [],
-      );
+      mockClient.getProperties.mockResolvedValueOnce([{ CID: 1, ...first }]);
+      mockClient.getSynonyms.mockResolvedValue(new Map([[1, [value, 'aspirin']]]));
 
       const result = await runToolContract(getCompoundDetails, {
-        cids: [1, 2],
+        cids: [1],
         properties: [
           'Title',
           'IUPACName',
@@ -943,17 +961,15 @@ describe('getCompoundDetails content[] renders copy-back values as code literals
       };
       expect(sc.compounds[0]!.properties).toEqual(first);
       expect(sc.compounds[0]!.synonyms).toEqual([value, 'aspirin']);
-      expect(sc.compounds[1]!.properties).toEqual({ IsomericSMILES: value });
 
       const text = textOf(result);
       const read = asReadBack(value);
       for (const label of LABELS) expect(readTrailerValue(text, label), label).toBe(read);
-      expect(readTrailerValue(text, 'Isomeric SMILES')).toBe(read);
       // readTrailerValue unwraps a code span, so it reads escaped text the same: each label is
       // followed by the literal itself — a span on its line, or a fenced block after it.
       const parsed = readCommonMark(text);
       const gap = /[\r\n]/.test(value) ? '\n\n' : ' ';
-      for (const label of [...LABELS, 'Isomeric SMILES']) {
+      for (const label of LABELS) {
         expect(parsed, label).toContain(`⟨strong⟩${label}:⟨/strong⟩${gap}${literalRead(value)}`);
       }
       expect(readSynonyms(text)).toEqual([read, 'aspirin']);
@@ -1008,7 +1024,7 @@ describe('getCompoundDetails content[] escapes other upstream text (#88)', () =>
         meshClasses: [{ name: value, description: value }, ANTIPYRETICS],
       };
       mockClient.getProperties.mockResolvedValueOnce([
-        { CID: 1, MolecularWeight: value, XLogP: value },
+        { CID: 1, MolecularFormula: 'C9H8O4', MolecularWeight: value, XLogP: value },
       ]);
       mockClient.getDescription.mockResolvedValueOnce([{ source: value, text: 'Body.' }]);
       mockClient.getClassification.mockResolvedValueOnce(classification);

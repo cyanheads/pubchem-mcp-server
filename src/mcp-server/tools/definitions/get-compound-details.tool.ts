@@ -200,7 +200,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       .array(propertyNameSchema)
       .optional()
       .describe(
-        "Properties to retrieve. Defaults to a core set: Title (PubChem's display name: the common name when the record has one, otherwise often the IUPAC name or a depositor ID; absent on some records), MolecularFormula, MolecularWeight, IUPACName, CanonicalSMILES, IsomericSMILES, InChIKey, XLogP, TPSA, HBondDonorCount, HBondAcceptorCount, RotatableBondCount, HeavyAtomCount, Charge, Complexity.",
+        "Properties to retrieve. Defaults to a core set: Title (PubChem's display name: the common name when the record has one, otherwise often the IUPAC name or a depositor ID; absent on some records), MolecularFormula, MolecularWeight, IUPACName, CanonicalSMILES, IsomericSMILES, InChIKey, XLogP, TPSA, HBondDonorCount, HBondAcceptorCount, RotatableBondCount, HeavyAtomCount, Charge, Complexity. Opt-in beyond it: PatentCount, PatentFamilyCount, and LiteratureCount, the number of patent documents, unique patent families, and articles PubChem links to the compound (its own counts, which can differ from the PatentID and PubMedID lists of pubchem_get_compound_xrefs).",
       ),
     includeDescription: z
       .boolean()
@@ -229,7 +229,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       .boolean()
       .default(false)
       .describe(
-        'Fetch known names and synonyms (trade names, systematic names, registry numbers), paged via synonymOffset/maxSynonyms. Fetched for every found CID in the batch. Slower for large CID lists.',
+        'Fetch known names and synonyms (trade names, systematic names, registry numbers) for every found CID in the batch, paged via synonymOffset/maxSynonyms.',
       ),
     synonymOffset: z
       .number()
@@ -440,11 +440,12 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       : input.maxSynonyms;
 
     /**
-     * PubChem answers a CID it has no record for with HTTP 200 and a row holding only the CID —
-     * and answers a compound record that lacks every requested property the same way (non-live
-     * CID 130000000 has no Title). Every compound has a formula, so MolecularFormula rides along
-     * with each request as the discriminator, and is dropped from a record unless the caller
-     * asked for it. A row holding only the CID is then a CID PubChem has no record for.
+     * PubChem answers a CID it has no record for with HTTP 200 and a row holding the CID, plus a
+     * zero for some or all of PatentCount, PatentFamilyCount, and LiteratureCount when they were
+     * requested — and answers a compound record that lacks every requested property with the
+     * CID alone (non-live CID 130000000 has no Title). Every compound has a formula, so
+     * MolecularFormula rides along with each request as the discriminator, and is dropped from a
+     * record unless the caller asked for it. A row without it is a CID PubChem has no record for.
      */
     const discriminator = 'MolecularFormula';
     const propertyRows = await client.getProperties(
@@ -455,20 +456,16 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
     const propsMap = new Map(propertyRows.map((r) => [r.CID, r]));
     const keepDiscriminator = props.includes(discriminator);
 
-    const isFound = (cid: number): boolean => {
-      const row = propsMap.get(cid);
-      if (!row) return false;
-      return Object.keys(row).some((k) => k !== 'CID');
-    };
+    const isFound = (cid: number): boolean => propsMap.get(cid)?.[discriminator] !== undefined;
 
     // PUG View calls (per-CID, capped) — skip CIDs that aren't in PubChem
     const foundCids = cids.filter(isFound);
 
     /**
      * Whether each found CID is live, and the CID PubChem prefers in place of each non-live one
-     * (#105): best-effort side lookups, read before the fan-out below. The fan-out shares the
-     * client's rate limiter, and a synonym page for 100 CIDs would otherwise queue the
-     * preferred-CID lookup behind it past that lookup's own time limit.
+     * (#105): best-effort side lookups, read before the requests below. Those share the client's
+     * rate limiter, and the side lookups' short time limit would otherwise run while they wait in
+     * its queue behind the description and classification fan-out.
      */
     const status = await readCompoundStatus(client, foundCids, ctx.signal);
 
@@ -493,14 +490,10 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       descMap = new Map(entries.filter((e) => e[1].length > 0));
     }
 
-    // Optional: synonyms (per-CID) — skip CIDs that aren't in PubChem
-    let synMap: Map<number, string[]> | undefined;
-    if (input.includeSynonyms) {
-      const entries = await Promise.all(
-        foundCids.map(async (cid) => [cid, await client.getSynonyms(cid, ctx.signal)] as const),
-      );
-      synMap = new Map(entries.filter((e): e is [number, string[]] => e[1].length > 0));
-    }
+    // Optional: synonyms for every found CID, from one request (#119)
+    const synMap = input.includeSynonyms
+      ? await client.getSynonyms(foundCids, ctx.signal)
+      : undefined;
 
     // Optional: classification
     let classMap: Map<number, CompoundClassification> | undefined;
@@ -526,9 +519,9 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
 
     const compounds = cids.map((cid) => {
       const found = isFound(cid);
-      const { CID: _CID, ...properties }: Record<string, unknown> = propsMap.get(cid) ?? {
-        CID: cid,
-      };
+      // A row for a CID not found can carry zero counts, which describe no compound.
+      const row = found ? propsMap.get(cid) : undefined;
+      const { CID: _CID, ...properties }: Record<string, unknown> = row ?? { CID: cid };
       if (!keepDiscriminator) delete properties[discriminator];
 
       const compound: {
@@ -667,9 +660,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       if (p.MolecularWeight != null) lines.push(`**MW:** ${plain(p.MolecularWeight)} g/mol`);
       // Labelled "Canonical": PubChem now calls the stereo form plain "SMILES".
       if (p.CanonicalSMILES) lines.push(`**Canonical SMILES:** ${copyBack(p.CanonicalSMILES)}`);
-      if (p.IsomericSMILES && p.IsomericSMILES !== p.CanonicalSMILES) {
-        lines.push(`**Isomeric SMILES:** ${copyBack(p.IsomericSMILES)}`);
-      }
+      if (p.IsomericSMILES) lines.push(`**Isomeric SMILES:** ${copyBack(p.IsomericSMILES)}`);
       if (p.InChIKey) lines.push(`**InChIKey:** ${copyBack(p.InChIKey)}`);
 
       // Drug-likeness properties
@@ -685,7 +676,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       if (p.HBondAcceptorCount != null) counts.push(`HBA: ${plain(p.HBondAcceptorCount)}`);
       if (p.RotatableBondCount != null) counts.push(`Rotatable: ${plain(p.RotatableBondCount)}`);
       if (p.HeavyAtomCount != null) counts.push(`Heavy: ${plain(p.HeavyAtomCount)}`);
-      if (p.Charge != null && p.Charge !== 0) counts.push(`Charge: ${plain(p.Charge)}`);
+      if (p.Charge != null) counts.push(`Charge: ${plain(p.Charge)}`);
       if (counts.length > 0) lines.push(`**Counts:** ${counts.join(' | ')}`);
 
       // Remaining properties not already shown

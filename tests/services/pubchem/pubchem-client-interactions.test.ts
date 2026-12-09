@@ -950,6 +950,439 @@ describe('PubChemClient.getInteractions records whether a retry can clear a fail
   });
 });
 
+describe('PubChemClient.getInteractions — patent-cooccurrence from PubChem’s link_db panel service (#112)', () => {
+  /** link_db `GetAllLinks` for caffeine, captured live: 25 neighbors, 5 sample families each. */
+  const CAFFEINE = readFileSync(
+    new URL('../../fixtures/linkdb-2519-patent-chemical.json', import.meta.url),
+    'utf8',
+  );
+  /** link_db's answer, at HTTP 200, both for a nonexistent CID and for one without patent links. */
+  const NO_LINKS = {
+    Fault: { Code: 'NotFound', Message: 'Exception during execution: No links found' },
+  };
+  /** The neighbors of the caffeine capture, in the order PubChem serves them. */
+  const NEIGHBOR_CIDS = [
+    3043224, 1326, 5429, 163015940, 2153, 89594, 9064, 1188, 1794427, 439709, 159832, 439378,
+    101638830, 440995, 14985, 65064, 54712606, 1983, 107526, 370, 163030431, 162945406, 162880487,
+    80220, 1123,
+  ];
+  const PATENT_KEYS = ['families', 'partnerCid', 'patents', 'samplePatents'];
+  const kind = 'patent-cooccurrence';
+  const caffeine = () => textResponse(CAFFEINE, 200, 'application/json');
+  const HTML_PAGE =
+    '<!DOCTYPE html><html><head><title>PubChem</title></head><body>secret-upstream-text</body></html>';
+
+  const linkDbUrls = () =>
+    fetchMock.mock.calls
+      .map(([u]) => new URL(String(u)))
+      .filter((u) => u.pathname === '/link_db/link_db_server.cgi');
+
+  /** A fetch PubChem never answers: rejects with the signal's reason once it aborts. */
+  const hangUntilAborted: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+
+  /** Runs a call under fake timers, so retry backoff and attempt timeouts never wait in real
+   * time. */
+  async function settled<T>(call: () => Promise<T>): Promise<T> {
+    vi.useFakeTimers();
+    try {
+      const pending = call();
+      await vi.runAllTimersAsync();
+      return await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('maps caffeine’s neighbors in PubChem’s order, each with its CID, counts, and sample patents, and no score', async () => {
+    fetchMock.mockImplementation(async () => caffeine());
+
+    const { entries, pages, failedKinds } = await new PubChemClient().getInteractions(
+      2519,
+      [kind],
+      50,
+      0,
+    );
+
+    expect(failedKinds).toEqual([]);
+    expect(pages).toEqual([{ kind, returnedCount: 25, totalRecords: 25, recordsConsumed: 25 }]);
+    expect(entries.map((e) => e.partnerCid)).toEqual(NEIGHBOR_CIDS);
+    expect(entries[2]).toStrictEqual({
+      kind,
+      partner: 'Theobromine (CID:5429)',
+      partnerCid: 5429,
+      source: 'PubChem Patent Co-occurrence',
+      text: 'Named alongside CID 2519 in 3550 patents across 2444 patent families.',
+      patents: 3550,
+      families: 2444,
+      samplePatents: [
+        {
+          id: 'US-8771769-B2',
+          title: 'Infused roasted seeds and methods of making thereof',
+          grantDate: '2014-07-08',
+        },
+        {
+          id: 'US-7452695-B2',
+          title: 'Methods for increasing polypeptide production',
+          grantDate: '2008-11-18',
+        },
+        {
+          id: 'US-7566401-B2',
+          title:
+            'Process for separating and isolating xanthines, individual polar protic monomers, and polar protic oligomers',
+          grantDate: '2009-07-28',
+        },
+        {
+          id: 'US-8568798-B2',
+          title: 'Production and extraction of procyanidins from plant cell cultures',
+          grantDate: '2013-10-29',
+        },
+        {
+          id: 'US-4859658-A',
+          title:
+            'Compound compositions with improved analgesic antipyretic and anti-inflammatory activity',
+          grantDate: '1989-08-22',
+        },
+      ],
+    });
+    expect(entries[24]).toMatchObject({
+      partner: 'Taurine (CID:1123)',
+      patents: 1131,
+      families: 838,
+    });
+    // Every neighbor carries the same fields, and PubChem's co-occurrence score is not one.
+    for (const e of entries) {
+      expect(Object.keys(e).sort()).toEqual(
+        [...PATENT_KEYS, 'kind', 'partner', 'source', 'text'].sort(),
+      );
+      expect(e.samplePatents).toHaveLength(5);
+    }
+    expect(JSON.stringify(entries)).not.toContain('655130');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url] = linkDbUrls();
+    expect(url?.origin).toBe('https://pubchem.ncbi.nlm.nih.gov');
+    expect(Object.fromEntries(url?.searchParams ?? [])).toEqual({
+      format: 'JSON',
+      type: 'PatentChemicalChemical',
+      operation: 'GetAllLinks',
+      id_1: '2519',
+    });
+  });
+
+  it('slices the served list locally — first, second, last, and past-end pages', async () => {
+    fetchMock.mockImplementation(async () => caffeine());
+    const client = new PubChemClient();
+    const page = (offset: number) => client.getInteractions(2519, [kind], 10, offset);
+
+    const first = await page(0);
+    expect(first.entries.map((e) => e.partnerCid)).toEqual(NEIGHBOR_CIDS.slice(0, 10));
+    expect(first.pages).toEqual([
+      { kind, returnedCount: 10, totalRecords: 25, recordsConsumed: 10 },
+    ]);
+
+    const second = await page(10);
+    expect(second.entries.map((e) => e.partnerCid)).toEqual(NEIGHBOR_CIDS.slice(10, 20));
+
+    const last = await page(20);
+    expect(last.entries.map((e) => e.partnerCid)).toEqual(NEIGHBOR_CIDS.slice(20));
+    expect(last.pages).toEqual([{ kind, returnedCount: 5, totalRecords: 25, recordsConsumed: 5 }]);
+
+    const past = await page(30);
+    expect(past.entries).toEqual([]);
+    expect(past.pages).toEqual([{ kind, returnedCount: 0, totalRecords: 25, recordsConsumed: 0 }]);
+    expect(linkDbUrls()).toHaveLength(4);
+  });
+
+  it('reads the NotFound fault PubChem answers at HTTP 200 as an empty page, not a failed kind', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(NO_LINKS));
+
+    const { entries, pages, failedKinds } = await new PubChemClient().getInteractions(
+      24848983,
+      [kind],
+      10,
+      0,
+    );
+
+    expect(failedKinds).toEqual([]);
+    expect(entries).toEqual([]);
+    // Both a missing CID and a patent-free one answer this fault, so no record claim is made.
+    expect(pages).toStrictEqual([{ kind, returnedCount: 0, totalRecords: 0, recordsConsumed: 0 }]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'a fault other than NotFound',
+      () => jsonResponse({ Fault: { Code: 'ServerBusy', Message: 'secret-upstream-text' } }),
+    ],
+    ['an HTTP 200 HTML page', () => textResponse(HTML_PAGE, 200, 'text/html')],
+    [
+      'HTTP 200 JSON with neither LinkDataSet nor Fault',
+      () => jsonResponse({ error: 'secret-upstream-text' }),
+    ],
+    [
+      'a LinkDataSet whose LinkData is not a list',
+      () => jsonResponse({ LinkDataSet: { LinkData: 'secret-upstream-text' } }),
+    ],
+    ['a JSON null', () => textResponse('null', 200, 'application/json')],
+    ['an HTTP 404 HTML page', () => textResponse(HTML_PAGE, 404, 'text/html')],
+    ['an HTTP 403', () => textResponse('secret-upstream-text', 403)],
+  ])(
+    'fails patent-cooccurrence as link_db_unavailable on %s, unretried and without the body',
+    async (_label, respond) => {
+      fetchMock.mockImplementation(async () => respond());
+
+      const { entries, pages, failedKinds } = await settled(() =>
+        new PubChemClient().getInteractions(2519, [kind], 10, 0),
+      );
+
+      expect(entries).toEqual([]);
+      expect(pages).toEqual([]);
+      expect(failedKinds).toEqual([
+        {
+          kind,
+          reason: 'link_db_unavailable',
+          message: expect.stringContaining('patent co-occurrence service'),
+          retryable: false,
+        },
+      ]);
+      expect(failedKinds[0]!.message).not.toMatch(/DOCTYPE|<html|secret-upstream-text|ServerBusy/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['an HTTP 503', async () => textResponse('busy', 503)],
+    ['a timeout', hangUntilAborted],
+  ] satisfies Array<[string, typeof fetch]>)(
+    'keeps %s a retryable failure with no reason, after its one retry',
+    async (_label, respond) => {
+      fetchMock.mockImplementation(respond);
+
+      const { failedKinds } = await settled(() =>
+        new PubChemClient().getInteractions(2519, [kind], 10, 0),
+      );
+
+      expect(failedKinds).toEqual([{ kind, message: expect.any(String), retryable: true }]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('ends a body that stalls after its headers inside the call’s one deadline, as a retryable timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(async (_input, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"LinkDataSet":'));
+            const signal = init?.signal;
+            signal?.addEventListener('abort', () => controller.error(signal.reason), {
+              once: true,
+            });
+          },
+        });
+        return new Response(stream, { status: 200 });
+      });
+      const state: { result?: Awaited<ReturnType<PubChemClient['getInteractions']>> } = {};
+      void new PubChemClient()
+        .getInteractions(2519, [kind], 10, 0, new AbortController().signal)
+        .then((result) => {
+          state.result = result;
+        });
+
+      // 30 s for the first attempt, a 1 s backoff, and the retry gets what the 50 s budget has left.
+      await vi.advanceTimersByTimeAsync(49_990);
+      expect(state.result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(20);
+
+      expect(state.result?.failedKinds).toEqual([
+        {
+          kind,
+          message: 'PubChem did not respond in time; the request timed out. Retry shortly.',
+          retryable: true,
+        },
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a sparse link’s missing fields absent rather than defaulted', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({
+        LinkDataSet: {
+          LinkData: [
+            {
+              ID_1: { CID: 1 },
+              ID_2: { CID: 702 },
+              Evidence: { PatentChemicalChemical: { NeighborName: 'Ethanol' } },
+            },
+            {
+              ID_1: { CID: 1 },
+              ID_2: { CID: 962 },
+              Evidence: {
+                PatentChemicalChemical: {
+                  NPatents: 3,
+                  PatentFamily: [
+                    { RepresentativePatent: 'US-1-A', RepresentativePatentTitle: 'Water' },
+                    { RepresentativePatentTitle: 'A family with no patent ID' },
+                    { RepresentativePatent: 'EP-2-B1' },
+                  ],
+                },
+              },
+            },
+            {
+              ID_1: { CID: 1 },
+              Evidence: { PatentChemicalChemical: { NeighborName: 'Unnamed', NPatentFamilies: 1 } },
+            },
+            // Neither a name nor a CID: nothing to report the neighbor as.
+            { ID_1: { CID: 1 }, ID_2: {}, Evidence: {} },
+          ],
+        },
+      }),
+    );
+
+    const { entries, pages } = await new PubChemClient().getInteractions(1, [kind], 10, 0);
+
+    const source = 'PubChem Patent Co-occurrence';
+    expect(entries).toStrictEqual([
+      {
+        kind,
+        partner: 'Ethanol (CID:702)',
+        partnerCid: 702,
+        source,
+        text: 'Named alongside CID 1 in patents; PubChem states no count.',
+      },
+      {
+        kind,
+        partner: 'CID:962',
+        partnerCid: 962,
+        source,
+        text: 'Named alongside CID 1 in 3 patents.',
+        patents: 3,
+        samplePatents: [{ id: 'US-1-A', title: 'Water' }],
+      },
+      {
+        kind,
+        partner: 'Unnamed',
+        source,
+        text: 'Named alongside CID 1 in 1 patent family.',
+        families: 1,
+      },
+    ]);
+    expect(pages).toEqual([{ kind, returnedCount: 3, totalRecords: 4, recordsConsumed: 4 }]);
+  });
+
+  it('reads CID 0 as no partner CID: a named row keeps its name alone, an unnamed one yields no entry', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({
+        LinkDataSet: {
+          LinkData: [
+            {
+              ID_2: { CID: 0 },
+              Evidence: { PatentChemicalChemical: { NeighborName: 'Placeholder', NPatents: 2 } },
+            },
+            { ID_2: { CID: 0 }, Evidence: {} },
+          ],
+        },
+      }),
+    );
+
+    const { entries, pages } = await new PubChemClient().getInteractions(1, [kind], 10, 0);
+
+    expect(entries).toStrictEqual([
+      {
+        kind,
+        partner: 'Placeholder',
+        source: 'PubChem Patent Co-occurrence',
+        text: 'Named alongside CID 1 in 2 patents.',
+        patents: 2,
+      },
+    ]);
+    expect(pages).toEqual([{ kind, returnedCount: 1, totalRecords: 2, recordsConsumed: 2 }]);
+  });
+
+  it('sets the patent fields on patent-cooccurrence entries only, and asks link_db only when that kind is requested', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.startsWith('/link_db/')) return caffeine();
+      if (pathname.startsWith('/sdq/')) {
+        return sdqResponse([{ cid: 2519, name2: 'Lepirudin', descr: 'Risk of bleeding.' }]);
+      }
+      if (pathname.endsWith('/assaysummary/JSON')) {
+        return jsonResponse(assayTable([[1, 'Active', '', 1956, 0.5, 'IC50']]));
+      }
+      if (pathname.includes('/gene/')) {
+        return jsonResponse({ Fault: { Code: 'PUGREST.NotFound', Message: 'No gene' } }, 404);
+      }
+      return jsonResponse({
+        Record: {
+          Section: [
+            {
+              TOCHeading: 'Drug-Food Interactions',
+              Information: [{ Value: { StringWithMarkup: [{ String: 'Take with food.' }] } }],
+            },
+          ],
+        },
+      });
+    });
+    const client = new PubChemClient();
+
+    const all = await client.getInteractions(
+      2519,
+      ['drug-drug', 'drug-food', 'target', kind],
+      2,
+      0,
+    );
+
+    expect(all.failedKinds).toEqual([]);
+    expect([...new Set(all.entries.map((e) => e.kind))]).toEqual([
+      'drug-drug',
+      'drug-food',
+      'target',
+      kind,
+    ]);
+    for (const e of all.entries) {
+      const keys = Object.keys(e);
+      if (e.kind === kind) expect(keys).toEqual(expect.arrayContaining(PATENT_KEYS));
+      else for (const key of PATENT_KEYS) expect(keys).not.toContain(key);
+    }
+    expect(linkDbUrls()).toHaveLength(1);
+
+    fetchMock.mockClear();
+    await client.getInteractions(2519, ['drug-drug', 'drug-food', 'target'], 2, 0);
+    expect(fetchMock).toHaveBeenCalled();
+    expect(linkDbUrls()).toEqual([]);
+  });
+
+  it('fails the whole call as cancelled when the caller aborts mid-request', async () => {
+    const caller = new AbortController();
+    fetchMock.mockImplementation((_input, init) => {
+      const pending = hangUntilAborted(_input, init);
+      caller.abort();
+      return pending;
+    });
+
+    const error = await new PubChemClient()
+      .getInteractions(2519, [kind], 10, 0, caller.signal)
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.RequestCancelled,
+      message: 'PubChem request cancelled by the caller.',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('PubChemClient 3D structure (#15)', () => {
   it('getConformerIds parses the ConformerID list', async () => {
     fetchMock.mockResolvedValueOnce(

@@ -105,7 +105,7 @@ describe('PubChem per-call time budget (#57)', () => {
       const warning = vi.spyOn(logger, 'warning');
       fetchMock.mockImplementation(hangUntilAborted);
 
-      const call = track(new PubChemClient().getSynonyms(2244, signal));
+      const call = track(new PubChemClient().getSynonyms([2244], signal));
       await vi.advanceTimersByTimeAsync(29_999);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       // Attempt 1 times out at 30 s; the retry goes out after a 1 s backoff.
@@ -129,7 +129,8 @@ describe('PubChem per-call time budget (#57)', () => {
   );
 
   const bodyReaders: Array<[string, (c: PubChemClient) => Promise<unknown>]> = [
-    ['fetchJson', (c) => c.getSynonyms(2244)],
+    ['fetchJson', (c) => c.getXrefs(2244, 'RN')],
+    ['a batch reader of its own (#119)', (c) => c.getSynonyms([2244])],
     ['fetchText', (c) => c.getSdf3d(2244)],
     ['fetchBinary', (c) => c.getImage(2244)],
   ];
@@ -157,7 +158,7 @@ describe('PubChem per-call time budget (#57)', () => {
       .mockImplementationOnce(async (_input, init) => stalledBody(init));
     const controller = new AbortController();
 
-    const call = track(new PubChemClient().getSynonyms(2244, controller.signal));
+    const call = track(new PubChemClient().getSynonyms([2244], controller.signal));
     await vi.advanceTimersByTimeAsync(35_000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     controller.abort();
@@ -223,9 +224,9 @@ describe('PubChem per-call time budget (#57)', () => {
         jsonResponse({ InformationList: { Information: [{ CID: 2244, Synonym: ['aspirin'] }] } }),
       );
 
-    const { value } = await settle(new PubChemClient().getSynonyms(2244));
+    const { value } = await settle(new PubChemClient().getSynonyms([2244]));
 
-    expect(value).toEqual(['aspirin']);
+    expect(value).toEqual(new Map([[2244, ['aspirin']]]));
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
@@ -250,8 +251,8 @@ describe('one time budget per call, shared by every request on its signal', () =
 
   /** Two requests in sequence, as a tool chaining them makes them. */
   async function chain(client: PubChemClient, first?: AbortSignal, second?: AbortSignal) {
-    await client.getSynonyms(2244, first);
-    return client.getSynonyms(2244, second);
+    await client.getSynonyms([2244], first);
+    return client.getSynonyms([2244], second);
   }
 
   it('ends a second request on the same signal when the call has spent 50 s, not 50 s later', async () => {
@@ -275,12 +276,12 @@ describe('one time budget per call, shared by every request on its signal', () =
     const signal = new AbortController().signal;
     const client = new PubChemClient();
 
-    const first = track(client.getSynonyms(2244, signal));
+    const first = track(client.getSynonyms([2244], signal));
     await vi.advanceTimersByTimeAsync(50_000);
     expect(first.error).toMatchObject({ code: JsonRpcErrorCode.Timeout });
     const sent = fetchMock.mock.calls.length;
 
-    const second = track(client.getSynonyms(2244, signal));
+    const second = track(client.getSynonyms([2244], signal));
     await vi.advanceTimersByTimeAsync(0);
 
     expect(second.error).toMatchObject({
@@ -306,7 +307,7 @@ describe('one time budget per call, shared by every request on its signal', () =
     );
     await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(call.value).toEqual(['aspirin']);
+    expect(call.value).toEqual(new Map([[2244, ['aspirin']]]));
   });
 
   it('still ends a budgeted call the caller cancels as RequestCancelled', async () => {
@@ -329,7 +330,7 @@ describe('PubChem caller cancellation (#54)', () => {
     const controller = new AbortController();
     controller.abort();
 
-    const call = track(new PubChemClient().getSynonyms(2244, controller.signal));
+    const call = track(new PubChemClient().getSynonyms([2244], controller.signal));
     await vi.advanceTimersByTimeAsync(0);
 
     expect(call.error).toMatchObject(cancelled);
@@ -342,7 +343,7 @@ describe('PubChem caller cancellation (#54)', () => {
     fetchMock.mockImplementation(hangUntilAborted);
     const controller = new AbortController();
 
-    const call = track(new PubChemClient().getSynonyms(2244, controller.signal));
+    const call = track(new PubChemClient().getSynonyms([2244], controller.signal));
     await vi.advanceTimersByTimeAsync(100);
     controller.abort();
     await vi.advanceTimersByTimeAsync(0);
@@ -359,7 +360,7 @@ describe('PubChem caller cancellation (#54)', () => {
     fetchMock.mockImplementation(async (_input, init) => stalledBody(init));
     const controller = new AbortController();
 
-    const call = track(new PubChemClient().getSynonyms(2244, controller.signal));
+    const call = track(new PubChemClient().getSynonyms([2244], controller.signal));
     await vi.advanceTimersByTimeAsync(100);
     controller.abort();
     await vi.advanceTimersByTimeAsync(0);
@@ -380,7 +381,7 @@ describe('PubChem caller cancellation (#54)', () => {
     failFirst();
     const controller = new AbortController();
 
-    const call = track(new PubChemClient().getSynonyms(2244, controller.signal));
+    const call = track(new PubChemClient().getSynonyms([2244], controller.signal));
     await vi.advanceTimersByTimeAsync(500);
     controller.abort();
     await vi.advanceTimersByTimeAsync(0);
@@ -425,10 +426,10 @@ describe('PubChem caller cancellation (#54)', () => {
     fetchMock.mockImplementation(hangUntilAborted);
     const client = new PubChemClient();
     const others = new AbortController();
-    const inFlight = [1, 2, 3, 4, 5].map((cid) => track(client.getSynonyms(cid, others.signal)));
+    const inFlight = [1, 2, 3, 4, 5].map((cid) => track(client.getSynonyms([cid], others.signal)));
     const controller = new AbortController();
 
-    const queued = track(client.getSynonyms(6, controller.signal));
+    const queued = track(client.getSynonyms([6], controller.signal));
     await vi.advanceTimersByTimeAsync(200);
     expect(fetchMock).toHaveBeenCalledTimes(5);
     controller.abort();
@@ -450,7 +451,7 @@ describe('PubChem caller cancellation (#54)', () => {
     const call = track(
       new PubChemClient().getInteractions(
         2244,
-        ['drug-drug', 'drug-food', 'target'],
+        ['drug-drug', 'drug-food', 'target', 'patent-cooccurrence'],
         5,
         0,
         controller.signal,
@@ -463,7 +464,7 @@ describe('PubChem caller cancellation (#54)', () => {
     expect(call.value).toBeUndefined();
     expect(call.error).toMatchObject(cancelled);
     await vi.runAllTimersAsync();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   describe('target name lookups (#78)', () => {
@@ -678,7 +679,9 @@ describe('PubChem caller cancellation (#54)', () => {
       (c, s) => c.getProperties(fiftyOneCids, ['Fingerprint2D'], s, { sideLookup: true }),
     ],
     ['getSmilesFingerprint', (c, s) => c.getSmilesFingerprint('CCO', s)],
-    ['getSynonyms', (c, s) => c.getSynonyms(2244, s)],
+    ['getSynonyms', (c, s) => c.getSynonyms([2244], s)],
+    // Past 50 CIDs the synonyms request goes out as a POST (#119).
+    ['getSynonyms (POST, 51 CIDs)', (c, s) => c.getSynonyms(fiftyOneCids, s)],
     ['getImage', (c, s) => c.getImage(2244, 'small', s)],
     ['getXrefs', (c, s) => c.getXrefs(2244, 'RN', s)],
     ['getHeadingXrefs', (c, s) => c.getHeadingXrefs(2244, 'CAS', s)],

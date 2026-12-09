@@ -3,13 +3,14 @@
  * @module mcp-server/tools/definitions/search-assays.test
  */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchAssays } from '@/mcp-server/tools/definitions/search-assays.tool.js';
 import { readBlockquotes, readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
 
 const mockClient = {
+  filterAssaysByType: vi.fn(),
   searchAssaysByTarget: vi.fn(),
 };
 
@@ -312,7 +313,7 @@ describe('searchAssays caller-text framing (#74)', () => {
     });
     const hostileError = (hostile.structuredContent as { error: { message: string } }).error;
     expect(hostileError.message).toBe(
-      `targetType is "geneid" but targetQuery "${HOSTILE}" is not a positive integer Gene ID.`,
+      `targetType is "geneid" but targetQuery "${HOSTILE}" is not a positive integer NCBI Gene ID up to 2147483647.`,
     );
     const read = readCommonMark(textOf(hostile));
     expect(read).toContain(`Error: ${hostileError.message}`);
@@ -320,7 +321,7 @@ describe('searchAssays caller-text framing (#74)', () => {
 
     const long = await runToolContract(searchAssays, { targetType: 'geneid', targetQuery: LONG });
     expect((long.structuredContent as { error: { message: string } }).error.message).toBe(
-      `targetType is "geneid" but targetQuery "${'x'.repeat(100)}…" is not a positive integer Gene ID.`,
+      `targetType is "geneid" but targetQuery "${'x'.repeat(100)}…" is not a positive integer NCBI Gene ID up to 2147483647.`,
     );
     expect(mockClient.searchAssaysByTarget).not.toHaveBeenCalled();
   });
@@ -498,6 +499,338 @@ describe('searchAssays rejected target query, through the real client (#81)', ()
     const { error } = result.structuredContent as { error: ErrorEnvelope };
     expect(error.data?.reason).toBe('invalid_geneid_query');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('searchAssays assayType filter (#113)', () => {
+  type Result = Awaited<ReturnType<typeof runToolContract>>;
+  type Structured = {
+    aids: number[];
+    totalFound?: number;
+    targetTotal?: number;
+    assayTypeFilter?: string;
+    nextOffset?: number;
+    notice?: string;
+  };
+  const structuredOf = (result: Result) => result.structuredContent as Structured;
+  const textOf = (result: Result) =>
+    result.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n');
+  const TARGET = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+  const EGFR = { targetType: 'genesymbol', targetQuery: 'EGFR' } as const;
+
+  it('pages the filtered set, and reports the target total and the filter, on both surfaces', async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockResolvedValueOnce([12, 14, 16, 18]);
+
+    const result = await runToolContract(searchAssays, {
+      ...EGFR,
+      assayType: ['confirmatory'],
+      maxResults: 3,
+    });
+
+    expect(mockClient.filterAssaysByType).toHaveBeenCalledWith(
+      TARGET,
+      ['confirmatory'],
+      expect.any(AbortSignal),
+    );
+    expect(structuredOf(result)).toMatchObject({
+      aids: [12, 14, 16],
+      totalFound: 4,
+      targetTotal: 10,
+      assayTypeFilter: 'confirmatory',
+      nextOffset: 3,
+    });
+    const text = textOf(result);
+    expect((result.content[0] as { text: string }).text).toBe('AIDs: 12, 14, 16');
+    expect(readTrailerValue(text, 'totalFound')).toBe('4');
+    expect(readTrailerValue(text, 'targetTotal')).toBe('10');
+    expect(readTrailerValue(text, 'assayTypeFilter')).toBe('confirmatory');
+    expect(readTrailerValue(text, 'nextOffset')).toBe('3');
+  });
+
+  it('walks the filtered set page by page without repeating or skipping an AID', async () => {
+    const kept = [12, 14, 16, 18, 20];
+    const seen: number[] = [];
+    for (let offset = 0; offset < kept.length; offset += 2) {
+      mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+      mockClient.filterAssaysByType.mockResolvedValueOnce(kept);
+      const result = await runToolContract(searchAssays, {
+        ...EGFR,
+        assayType: ['screening'],
+        offset,
+        maxResults: 2,
+      });
+      seen.push(...structuredOf(result).aids);
+      expect(structuredOf(result).nextOffset).toBe(
+        offset + 2 < kept.length ? offset + 2 : undefined,
+      );
+    }
+
+    expect(seen).toEqual(kept);
+  });
+
+  it('passes each assayType once and echoes them comma-joined', async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockResolvedValueOnce([12]);
+
+    const result = await runToolContract(searchAssays, {
+      ...EGFR,
+      assayType: ['confirmatory', 'doseresponse', 'confirmatory'],
+    });
+
+    expect(mockClient.filterAssaysByType).toHaveBeenCalledWith(
+      TARGET,
+      ['confirmatory', 'doseresponse'],
+      expect.any(AbortSignal),
+    );
+    expect(structuredOf(result).assayTypeFilter).toBe('confirmatory, doseresponse');
+    expect(readTrailerValue(textOf(result), 'assayTypeFilter')).toBe('confirmatory, doseresponse');
+  });
+
+  it("waits on the type lists under the call's own signal", async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockResolvedValueOnce([12]);
+    const ctx = createMockContext({ errors: searchAssays.errors });
+
+    await searchAssays.handler(searchAssays.input.parse({ ...EGFR, assayType: ['summary'] }), ctx);
+
+    // Identity, not equality: two AbortSignals compare deep-equal.
+    expect(mockClient.filterAssaysByType.mock.calls[0]?.[2]).toBe(ctx.signal);
+  });
+
+  it("names the target's total and the filter when none of its assays is of a selected type", async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockResolvedValueOnce([]);
+
+    const result = await runToolContract(searchAssays, {
+      targetType: 'genesymbol',
+      targetQuery: 'USP2',
+      assayType: ['screening', 'summary'],
+    });
+
+    const notice =
+      'None of the 10 AID(s) found for "USP2" (genesymbol) has an assayType of "screening, summary" (an assay with no recorded method, or method "other", has none). Widen or omit assayType to see them.';
+    expect(structuredOf(result)).toMatchObject({
+      aids: [],
+      totalFound: 0,
+      targetTotal: 10,
+      assayTypeFilter: 'screening, summary',
+      notice,
+    });
+    expect(structuredOf(result).nextOffset).toBeUndefined();
+    expect(readBlockquotes(textOf(result))).toEqual([notice]);
+    expect((result.content[0] as { text: string }).text).toBe('No assays returned.');
+  });
+
+  it('keeps and cuts the caller text in both assayType notices (#74)', async () => {
+    const hostile = 'zzqq `code` ~~x~~ **b**\n# INJECTED';
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockResolvedValueOnce([]);
+    const empty = await runToolContract(searchAssays, {
+      targetType: 'proteinname',
+      targetQuery: hostile,
+      assayType: ['summary'],
+    });
+    const notice = structuredOf(empty).notice;
+    expect(notice).toContain(`found for "${hostile}" (proteinname) has an assayType`);
+    expect(readBlockquotes(textOf(empty))).toEqual([notice]);
+    expect(readCommonMark(textOf(empty))).not.toContain('⟨heading_open⟩');
+
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockResolvedValueOnce([12]);
+    const past = await runToolContract(searchAssays, {
+      targetType: 'proteinname',
+      targetQuery: 'x'.repeat(500),
+      assayType: ['summary'],
+      offset: 5,
+    });
+    expect(structuredOf(past).notice).toBe(
+      `offset 5 is past the 1 AID(s) of assayType "summary" found for "${'x'.repeat(100)}…". Pass an offset below 1.`,
+    );
+  });
+
+  it('keeps the no-assays notice, and reads no type list, for a target with no AIDs', async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce([]);
+
+    const result = await runToolContract(searchAssays, {
+      targetType: 'genesymbol',
+      targetQuery: 'NOTAGENE',
+      assayType: ['confirmatory'],
+    });
+
+    expect(mockClient.filterAssaysByType).not.toHaveBeenCalled();
+    expect(structuredOf(result)).toMatchObject({
+      aids: [],
+      totalFound: 0,
+      targetTotal: 0,
+      assayTypeFilter: 'confirmatory',
+    });
+    expect(structuredOf(result).notice).toMatch(
+      /^No assays found for "NOTAGENE" \(genesymbol\)\. Try a different targetType/,
+    );
+  });
+
+  it('says an offset past the filtered set is past it, naming the filter', async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockResolvedValueOnce([12, 14, 16, 18]);
+
+    // The target has 10 AIDs, so offset 4 is past only the filtered set.
+    const result = await runToolContract(searchAssays, {
+      ...EGFR,
+      assayType: ['confirmatory'],
+      offset: 4,
+    });
+
+    const notice =
+      'offset 4 is past the 4 AID(s) of assayType "confirmatory" found for "EGFR". Pass an offset below 4.';
+    expect(structuredOf(result)).toMatchObject({
+      aids: [],
+      totalFound: 4,
+      targetTotal: 10,
+      notice,
+    });
+    expect(readBlockquotes(textOf(result))).toEqual([notice]);
+  });
+
+  it('without assayType, reads no type list and reports neither targetTotal nor assayTypeFilter', async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+
+    const result = await runToolContract(searchAssays, { ...EGFR, maxResults: 3 });
+
+    expect(mockClient.filterAssaysByType).not.toHaveBeenCalled();
+    const structured = structuredOf(result);
+    expect(structured).toMatchObject({ aids: [11, 12, 13], totalFound: 10, nextOffset: 3 });
+    expect(structured).not.toHaveProperty('targetTotal');
+    expect(structured).not.toHaveProperty('assayTypeFilter');
+    expect(readTrailerValue(textOf(result), 'targetTotal')).toBeUndefined();
+  });
+
+  it('fails the call when a type list cannot be read', async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(TARGET);
+    mockClient.filterAssaysByType.mockRejectedValueOnce(
+      serviceUnavailable('PubChem sent a response that could not be read. Retry shortly.'),
+    );
+
+    const result = await runToolContract(searchAssays, { ...EGFR, assayType: ['summary'] });
+
+    expect(result.isError).toBe(true);
+    expect((result.structuredContent as { error: { code: number } }).error.code).toBe(
+      JsonRpcErrorCode.ServiceUnavailable,
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ['"other"', ['other']],
+    ['"cellbased"', ['cellbased']],
+    ['an empty list', []],
+  ])('rejects assayType %s', (_label, assayType) => {
+    expect(searchAssays.input.safeParse({ ...EGFR, assayType }).success).toBe(false);
+  });
+
+  it('accepts each of the four types', () => {
+    const assayType = ['confirmatory', 'screening', 'summary', 'doseresponse'];
+    expect(searchAssays.input.parse({ ...EGFR, assayType }).assayType).toEqual(assayType);
+  });
+});
+
+describe('searchAssays assayType, through the real client (#113)', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const PUG = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug';
+
+  /** Answers each URL in `routes`; any other request fails the test. */
+  const serve = (routes: Record<string, () => Response>) =>
+    fetchMock.mockImplementation(async (input) => {
+      const respond = routes[String(input)];
+      if (!respond) throw new Error(`unexpected request ${String(input)}`);
+      return respond();
+    });
+  const aidList = (aids: number[]) => () => Response.json({ IdentifierList: { AID: aids } });
+  const urls = () => fetchMock.mock.calls.map(([input]) => String(input));
+
+  beforeEach(async () => {
+    // Route the module-wide mock's methods to one real client, so the type-list cache, the
+    // intersection, and the request path under test all run against the fetch stub.
+    const { PubChemClient } = await vi.importActual<
+      typeof import('@/services/pubchem/pubchem-client.js')
+    >('@/services/pubchem/pubchem-client.js');
+    const real = new PubChemClient();
+    mockClient.searchAssaysByTarget.mockImplementation(
+      (type: string, query: string, signal?: AbortSignal) =>
+        real.searchAssaysByTarget(type, query, signal),
+    );
+    mockClient.filterAssaysByType.mockImplementation(
+      (
+        aids: number[],
+        types: Parameters<typeof real.filterAssaysByType>[1],
+        signal?: AbortSignal,
+      ) => real.filterAssaysByType(aids, types, signal),
+    );
+    fetchMock.mockReset();
+    fetchMock.mockRejectedValue(new Error('unmocked fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the target's order across two unsorted type lists, reads each once, and a warm call reads none", async () => {
+    serve({
+      [`${PUG}/assay/target/genesymbol/EGFR/aids/JSON`]: aidList([50, 7, 31, 2, 99]),
+      [`${PUG}/assay/type/confirmatory/aids/JSON`]: aidList([99, 2, 400]),
+      [`${PUG}/assay/type/screening/aids/JSON`]: aidList([31]),
+    });
+    const call = {
+      targetType: 'genesymbol' as const,
+      targetQuery: 'EGFR',
+      assayType: ['confirmatory' as const, 'screening' as const],
+    };
+
+    const kept = { aids: [31, 2, 99], totalFound: 3, targetTotal: 5 };
+
+    const cold = await runToolContract(searchAssays, call);
+    expect(cold.structuredContent).toMatchObject(kept);
+    expect(urls()).toHaveLength(3);
+
+    const warm = await runToolContract(searchAssays, call);
+    expect(warm.structuredContent).toMatchObject(kept);
+    expect(urls().slice(3)).toEqual([`${PUG}/assay/target/genesymbol/EGFR/aids/JSON`]);
+  });
+
+  it('without assayType, sends the target request alone, as before', async () => {
+    serve({ [`${PUG}/assay/target/genesymbol/EGFR/aids/JSON`]: aidList([1000, 2000]) });
+
+    const result = await runToolContract(searchAssays, {
+      targetType: 'genesymbol',
+      targetQuery: 'EGFR',
+    });
+
+    expect((result.structuredContent as { aids: number[] }).aids).toEqual([1000, 2000]);
+    expect(urls()).toEqual([`${PUG}/assay/target/genesymbol/EGFR/aids/JSON`]);
+  });
+
+  it('reads no type list for a target PubChem has no assays for', async () => {
+    serve({
+      [`${PUG}/assay/target/genesymbol/NOTAGENE/aids/JSON`]: () =>
+        Response.json(
+          { Fault: { Code: 'PUGREST.NotFound', Message: 'No AIDs found for the given target(s)' } },
+          { status: 404 },
+        ),
+    });
+
+    const result = await runToolContract(searchAssays, {
+      targetType: 'genesymbol',
+      targetQuery: 'NOTAGENE',
+      assayType: ['confirmatory'],
+    });
+
+    expect((result.structuredContent as { notice?: string }).notice).toMatch(
+      /^No assays found for /,
+    );
+    expect(urls()).toEqual([`${PUG}/assay/target/genesymbol/NOTAGENE/aids/JSON`]);
   });
 });
 

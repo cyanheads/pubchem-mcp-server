@@ -1,5 +1,5 @@
 /**
- * @fileoverview Get drug-food interactions, assay-summary molecular targets, and (when SDQ answers) drug-drug interactions for a compound.
+ * @fileoverview Get drug-food interactions, assay-summary molecular targets, patent co-occurring compounds, and (when SDQ answers) drug-drug interactions for a compound.
  * @module mcp-server/tools/definitions/get-compound-interactions
  */
 
@@ -7,7 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { POTENCY_MEASUREMENTS } from '@/services/pubchem/target-rollup.js';
-import { MAX_CID } from '@/services/pubchem/types.js';
+import { INTERACTION_KINDS, type InteractionKind, MAX_CID } from '@/services/pubchem/types.js';
 import {
   type CappedInput,
   capPageSize,
@@ -20,9 +20,17 @@ import { literalData, quoteData } from './untrusted-text.js';
 /** Entries served per kind per page; a larger maxEntries is clamped to this. */
 const MAX_ENTRIES_CAP = 50;
 
+/** What one record of each kind is, as the paging line counts them. */
+const RECORD_UNIT: Record<InteractionKind, string> = {
+  'drug-drug': 'source record(s)',
+  'drug-food': 'source record(s)',
+  target: 'target(s)',
+  'patent-cooccurrence': 'co-mentioned compound(s)',
+};
+
 export const getCompoundInteractions = tool('pubchem_get_compound_interactions', {
   title: 'Get Compound Interactions',
-  description: `Get a compound's interaction data: drug-food interactions, and the molecular targets its bioassays name — one entry per target as kinds defines it, with its assay counts by outcome and its most potent active value among the potency measurements (${POTENCY_MEASUREMENTS.join(', ')}): Active targets with such a value first, most potent first, then the other Active targets, then the rest. Each entry carries its originating source. Results are paged per kind, with the record total and the next offset reported for each. Drug-food coverage is richest for approved drugs; target covers any compound PubChem has assay data for, and pubchem_get_bioactivity lists one target's assays when given the entry's GeneID or accession. Drug-drug interactions (DrugBank) are unavailable while PubChem's SDQ service refuses automated requests: an explicit drug-drug request is reported in failedKinds while the other kinds still return.`,
+  description: `Get a compound's interaction data: drug-food interactions, the compounds named with it in patents (PubChem's Patent Co-occurrence panel over granted US, EP, JP, and KR patents, in PubChem's ranking: each compound's CID, the patents and patent families naming both, and up to 5 sample patents), and the molecular targets its bioassays name — one entry per target as kinds defines it, with its assay counts by outcome and its most potent active value among the potency measurements (${POTENCY_MEASUREMENTS.join(', ')}): Active targets with such a value first, most potent first, then the other Active targets, then the rest. Each entry carries its originating source. Results are paged per kind, with the record total and the next offset reported for each. Drug-food coverage is richest for approved drugs; target covers any compound PubChem has assay data for, and pubchem_get_bioactivity lists one target's assays when given the entry's GeneID or accession; patent-cooccurrence lists PubChem's top-ranked co-mentioned compounds rather than every one, and an entry's partnerCid feeds the per-CID tools. Drug-drug interactions (DrugBank) are unavailable while PubChem's SDQ service refuses automated requests: an explicit drug-drug request is reported in failedKinds while the other kinds still return.`,
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -36,11 +44,11 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       .max(MAX_CID)
       .describe('PubChem Compound ID. Resolve from name/SMILES with pubchem_search_compounds.'),
     kinds: z
-      .array(z.enum(['drug-drug', 'drug-food', 'target']))
+      .array(z.enum(INTERACTION_KINDS))
       .min(1)
       .default(['drug-food'])
       .describe(
-        'Interaction kinds to fetch. "drug-food" (dietary interactions, from PUG View), "target" (molecular targets from the compound\'s assay summary: one entry per Gene ID with the accessions the table pairs with it, and one per identifier it never pairs, so a Gene ID and an accession that no row pairs are separate entries even when they name the same protein), "drug-drug" (interactions with other drugs, from PubChem\'s SDQ service, which refuses automated requests, so it is reported in failedKinds). Default: ["drug-food"].',
+        'Interaction kinds to fetch. "drug-food" (dietary interactions, from PUG View), "target" (molecular targets from the compound\'s assay summary: one entry per Gene ID with the accessions the table pairs with it, and one per identifier it never pairs, so a Gene ID and an accession that no row pairs are separate entries even when they name the same protein), "patent-cooccurrence" (compounds named with it in patents, from PubChem\'s Patent Co-occurrence panel: the top-ranked ones PubChem serves, not every compound co-mentioned with it), "drug-drug" (interactions with other drugs, from PubChem\'s SDQ service, which refuses automated requests, so it is reported in failedKinds). Default: ["drug-food"].',
       ),
     offset: z
       .number()
@@ -52,7 +60,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       .max(2147483646)
       .default(0)
       .describe(
-        "Zero-based start position within each requested kind, counted in records (molecular targets, for target) rather than returned entries. The same offset applies to every kind in the call, and the kinds advance at different rates — when paging past the first page, request one kind per call and pass that kind's nextOffset. Default: 0.",
+        "Zero-based start position within each requested kind, counted in records (molecular targets for target, co-mentioned compounds for patent-cooccurrence) rather than returned entries. The same offset applies to every kind in the call, and the kinds advance at different rates — when paging past the first page, request one kind per call and pass that kind's nextOffset. Default: 0.",
       ),
     maxEntries: z
       .number()
@@ -73,20 +81,59 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       .array(
         z
           .object({
-            kind: z.enum(['drug-drug', 'drug-food', 'target']).describe('Interaction category.'),
+            kind: z.enum(INTERACTION_KINDS).describe('Interaction category.'),
             partner: z
               .string()
               .optional()
               .describe(
-                'Interacting compound as the source reports it. For a target: its gene or protein name and organism, then the identifier pubchem_get_bioactivity filters on (GeneID:N → targetGeneId, accession:X → targetAccession); the identifier alone when no name resolves. A target whose identifiers join several Gene IDs is named by the accession they share and says "group of N Gene IDs".',
+                'Interacting compound as the source reports it. For a target: its gene or protein name and organism, then the identifier pubchem_get_bioactivity filters on (GeneID:N → targetGeneId, accession:X → targetAccession); the identifier alone when no name resolves. A target whose identifiers join several Gene IDs is named by the accession they share and says "group of N Gene IDs". For a co-mentioned compound (patent-cooccurrence): its name, then (CID:N); the name or CID:N alone when PubChem omits the other.',
+              ),
+            partnerCid: z
+              .number()
+              .optional()
+              .describe(
+                "The co-mentioned compound's CID, for pubchem_get_compound_details and the other per-CID tools. Set on patent-cooccurrence entries only.",
               ),
             source: z
               .string()
-              .describe('Originating source (e.g. "DrugBank", "PubChem BioAssay").'),
+              .describe(
+                'Originating source (e.g. "DrugBank", "PubChem BioAssay", "PubChem Patent Co-occurrence").',
+              ),
             text: z
               .string()
               .describe(
-                `The interaction statement. For a target: the assays naming it by outcome, then its most potent active value with that AID, in µM — the lowest value from an Active row among the potency measurements (${POTENCY_MEASUREMENTS.join(', ')}; names matched whole, in any case). A target whose Active rows carry none of these names its lowest active value outside the potency measurements instead (a rate constant, a plasma level, an unnamed value), and ranks after every target with a potency value.`,
+                `The interaction statement. For a target: the assays naming it by outcome, then its most potent active value with that AID, in µM — the lowest value from an Active row among the potency measurements (${POTENCY_MEASUREMENTS.join(', ')}; names matched whole, in any case). A target whose Active rows carry none of these names its lowest active value outside the potency measurements instead (a rate constant, a plasma level, an unnamed value), and ranks after every target with a potency value. For a co-mentioned compound: how many patents and patent families name both compounds.`,
+              ),
+            patents: z
+              .number()
+              .optional()
+              .describe(
+                'Patents naming both compounds. Set on patent-cooccurrence entries only, when PubChem gives the count.',
+              ),
+            families: z
+              .number()
+              .optional()
+              .describe(
+                'Patent families naming both compounds; a family groups the filings of one invention across patent offices. Set on patent-cooccurrence entries only, when PubChem gives the count.',
+              ),
+            samplePatents: z
+              .array(
+                z
+                  .object({
+                    id: z
+                      .string()
+                      .describe('The family\'s representative patent (e.g. "US-5702747-A").'),
+                    title: z.string().describe('The patent title, as PubChem records it.'),
+                    grantDate: z
+                      .string()
+                      .optional()
+                      .describe('Grant date (YYYY-MM-DD). Absent when PubChem gives none.'),
+                  })
+                  .describe('One sample patent.'),
+              )
+              .optional()
+              .describe(
+                'Up to 5 patents naming both compounds, one per patent family, as PubChem samples them. Set on patent-cooccurrence entries only.',
               ),
           })
           .describe('A single interaction entry.'),
@@ -96,14 +143,12 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       .array(
         z
           .object({
-            kind: z
-              .enum(['drug-drug', 'drug-food', 'target'])
-              .describe('Interaction category this page covers.'),
+            kind: z.enum(INTERACTION_KINDS).describe('Interaction category this page covers.'),
             returnedCount: z.number().describe('Interaction entries returned for this kind.'),
             totalRecords: z
               .number()
               .describe(
-                'Records available for this kind, across all pages: interaction records for drug-drug and drug-food, molecular targets for target. Entries are derived from these records and can be fewer: a drug-drug record carrying no statement yields nothing. Pages divide the records, not the entries.',
+                'Records available for this kind, across all pages: interaction records for drug-drug and drug-food, molecular targets for target, co-mentioned compounds for patent-cooccurrence. For patent-cooccurrence these are the top-ranked compounds PubChem serves, not every compound named with this one in a patent, so reaching their end leaves others unlisted. Entries are derived from these records and can be fewer: a drug-drug record carrying no statement yields nothing. Pages divide the records, not the entries.',
               ),
             nextOffset: z
               .number()
@@ -143,7 +188,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       .string()
       .optional()
       .describe(
-        "Interaction kinds that could not be retrieved (comma-separated). The returned entries cover the kinds that succeeded. The notice says, per failed kind, whether a retry can help: a timeout, rate limit, network error, unreadable response, or upstream 5xx other than 501 can clear, while an HTTP 400, 403, or 501, a response in a shape the server does not expect, or a refusal from PubChem's SDQ service (drug-drug) does not.",
+        "Interaction kinds that could not be retrieved (comma-separated). The returned entries cover the kinds that succeeded. The notice says, per failed kind, whether a retry can help: a timeout, rate limit, network error, unreadable response, or upstream 5xx other than 501 can clear, while an HTTP 400, 403, or 501, a response in a shape the server does not expect, a refusal from PubChem's SDQ service (drug-drug), or an answer from PubChem's patent co-occurrence service that is not co-occurrence data (patent-cooccurrence) does not.",
       ),
     notice: z
       .string()
@@ -220,12 +265,16 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       ctx.enrich({ failedKinds: failedKinds.map((f) => f.kind).join(', ') });
       // Retry advice only where a retry can clear the failure (the client's `retryable`): a
       // timeout, an unreadable body, or a 5xx other than 501 can; a 400, 403, or 501, or a body
-      // in an unexpected shape cannot; a refusal from PubChem's SDQ service gets its own
+      // in an unexpected shape cannot; a refusal from PubChem's SDQ service, and an answer from
+      // its patent co-occurrence service that is not co-occurrence data, get their own
       // explanation.
       const refused = failedKinds.filter((f) => f.reason === 'sdq_unavailable').map((f) => f.kind);
+      const unanswered = failedKinds
+        .filter((f) => f.reason === 'link_db_unavailable')
+        .map((f) => f.kind);
       const retryable = failedKinds.filter((f) => f.retryable).map((f) => f.kind);
       const permanent = failedKinds
-        .filter((f) => !f.retryable && f.reason !== 'sdq_unavailable')
+        .filter((f) => !f.retryable && f.reason === undefined)
         .map((f) => f.kind);
       const couldNot = (kinds: string[]) =>
         `Could not retrieve ${kinds.join(', ')} interaction${kinds.length > 1 ? 's' : ''} for CID ${input.cid}`;
@@ -242,6 +291,11 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       if (refused.length > 0) {
         noticeParts.push(
           `${couldNot(refused)}: PubChem's SDQ service, the source of drug-drug interactions, did not answer with data. It can refuse automated requests, and repeating the call does not change that.`,
+        );
+      }
+      if (unanswered.length > 0) {
+        noticeParts.push(
+          `${couldNot(unanswered)}: PubChem's patent co-occurrence service did not answer with co-occurrence data, and repeating the call does not change that.`,
         );
       }
       if (entries.length > 0) noticeParts.push('Returned the kinds that succeeded.');
@@ -262,7 +316,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       if (largestTotal === 0) {
         const kinds = paging.map((p) => p.kind);
         noticeParts.push(`No ${kinds.join('/')} interaction data found for CID ${input.cid}.`);
-        if (kinds.some((k) => k !== 'target')) {
+        if (kinds.some((k) => k === 'drug-drug' || k === 'drug-food')) {
           noticeParts.push(
             'PubChem has no deposited interaction records for this compound — coverage is richest for approved drugs.',
           );
@@ -271,6 +325,9 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
           noticeParts.push(
             'None of its assays names a molecular target, or PubChem holds no assay data for it.',
           );
+        }
+        if (kinds.includes('patent-cooccurrence')) {
+          noticeParts.push("PubChem's patent co-occurrence panel lists no compound alongside it.");
         }
         if (!food) {
           noticeParts.push(
@@ -318,8 +375,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
     const lines: string[] = [`## Interactions — CID ${result.cid}`, ''];
 
     for (const p of result.paging) {
-      const unit = p.kind === 'target' ? 'target(s)' : 'source record(s)';
-      const summary = `${p.returnedCount} entr${p.returnedCount === 1 ? 'y' : 'ies'} from ${p.totalRecords} ${unit}`;
+      const summary = `${p.returnedCount} entr${p.returnedCount === 1 ? 'y' : 'ies'} from ${p.totalRecords} ${RECORD_UNIT[p.kind]}`;
       lines.push(`- **${p.kind}** — ${summary}${p.truncated ? ' — truncated' : ''}`);
       if (p.nextOffset !== undefined) lines.push(`  Next offset: ${p.nextOffset}`);
     }
@@ -341,6 +397,27 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
       // The interaction statement is upstream free text — render it as an
       // indented blockquote so the data/instruction boundary is explicit.
       for (const q of quoteData(e.text).split('\n')) lines.push(`  ${q}`);
+
+      // A co-mentioned compound's fields, each on its own presence. The blank line ends the
+      // statement's blockquote, which would otherwise absorb the next line as a continuation.
+      const facts: string[] = [];
+      if (e.partnerCid !== undefined) facts.push(`partnerCid: ${e.partnerCid}`);
+      if (e.patents !== undefined) facts.push(`patents: ${e.patents}`);
+      if (e.families !== undefined) facts.push(`families: ${e.families}`);
+      if (facts.length > 0 || e.samplePatents) lines.push('');
+      if (facts.length > 0) lines.push(`  ${facts.join(' · ')}`);
+      if (e.samplePatents) {
+        lines.push('  samplePatents:');
+        for (const s of e.samplePatents) {
+          // The patent ID is a value a reader copies, so a literal; the title is upstream prose,
+          // quoted under its item. The `id:` label keeps the item's first line non-empty: an
+          // item opening on a blank line cannot interrupt a paragraph, and its `-` would read as
+          // a setext underline when an ID holding a line break renders as a fenced block.
+          const granted = s.grantDate ? ` · grantDate: ${escapeMarkdownInline(s.grantDate)}` : '';
+          lines.push(`  - id: ${literalData(s.id).replaceAll('\n', '\n    ')}${granted}`);
+          for (const q of quoteData(s.title).split('\n')) lines.push(`    ${q}`);
+        }
+      }
     }
 
     return [{ type: 'text', text: lines.join('\n') }];

@@ -69,6 +69,7 @@ describe('getCompoundXrefs handler — input validation', () => {
       'GeneID',
       'ProteinGI',
       'TaxonomyID',
+      'SourceName',
     ];
     for (const xrefType of validTypes) {
       expect(() =>
@@ -881,5 +882,169 @@ describe('getCompoundXrefs format — structuredContent parity', () => {
       xrefs: [{ type: 'PubMedID', ids: [], totalAvailable: 0, truncated: false }],
     });
     expect((none[0]! as { type: 'text'; text: string }).text).toContain('None found');
+  });
+});
+
+/**
+ * PUG REST's SourceName list for CID 14671316 as served on 2026-12-09: one depositor name per
+ * substance record, in SID order. MolGenie deposited two records (indexes 20 and 21).
+ */
+const SOURCE_NAMES_14671316 = [
+  'ChemTik',
+  'IBM',
+  'Japan Chemical Substance Dictionary (Nikkaji)',
+  'EPA DSSTox',
+  'Springer Nature',
+  'MassBank of North America (MoNA)',
+  'Egon Willighagen, Department of Bioinformatics - BiGCaT, Maastricht University',
+  'Wikidata',
+  'NORMAN Suspect List Exchange',
+  'PATENTSCOPE (WIPO)',
+  'MassBank Europe',
+  'Cheminformatics Friedrich-Schiller-University Jena',
+  'ECI Group, LCSB, University of Luxembourg',
+  'EPA Substance Registry Services',
+  'Google Patents',
+  'J&H Chemical Co.,ltd',
+  'CymitQuimica',
+  'RR Scientific',
+  'BLD Pharm',
+  'Baker Lab, Chemistry Department, The University of North Carolina at Chapel Hill',
+  'MolGenie',
+  'MolGenie',
+  'PubChem Reference Collection',
+  'CATO Research Chemicals Inc.',
+];
+
+describe('getCompoundXrefs — SourceName lists each depositor once (#114)', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  type XrefsResult = {
+    xrefs: Array<{
+      type: string;
+      ids: (string | number)[];
+      totalAvailable: number;
+      truncated: boolean;
+    }>;
+    nextOffset?: number;
+    notice?: string;
+  };
+
+  beforeEach(async () => {
+    fetchMock.mockReset();
+    // CID 14671316 answers with the captured list; any other CID with PubChem's 404 fault.
+    fetchMock.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const cid = url.pathname.match(
+        /^\/rest\/pug\/compound\/cid\/(\d+)\/xrefs\/SourceName\/JSON$/,
+      )?.[1];
+      if (url.hostname !== 'pubchem.ncbi.nlm.nih.gov' || !cid) {
+        throw new Error(`unrouted fetch: ${url}`);
+      }
+      if (cid !== '14671316') {
+        return Response.json(
+          { Fault: { Code: 'PUGREST.NotFound', Message: 'No xrefs found for the given ID(s)' } },
+          { status: 404 },
+        );
+      }
+      return Response.json({
+        InformationList: {
+          Information: [{ CID: 14671316, SourceName: SOURCE_NAMES_14671316 }],
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    // The handler's client is the module mock; route its getXrefs to a real client so the repeat
+    // removal under test runs on the wire response.
+    const { PubChemClient } = await vi.importActual<
+      typeof import('@/services/pubchem/pubchem-client.js')
+    >('@/services/pubchem/pubchem-client.js');
+    const real = new PubChemClient();
+    mockClient.getXrefs.mockImplementation((cid: number, type: string, signal?: AbortSignal) =>
+      real.getXrefs(cid, type, signal),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function call(input: Record<string, unknown>) {
+    const result = await runToolContract(getCompoundXrefs, {
+      xrefTypes: ['SourceName'],
+      ...input,
+    } as never);
+    return { result, structured: result.structuredContent as XrefsResult };
+  }
+
+  it('opens with the first five depositors, counting 23 distinct, on both surfaces', async () => {
+    const { result, structured } = await call({ cid: 14671316, maxPerType: 5 });
+    const firstFive = [
+      'ChemTik',
+      'IBM',
+      'Japan Chemical Substance Dictionary (Nikkaji)',
+      'EPA DSSTox',
+      'Springer Nature',
+    ];
+
+    expect(result.isError).toBeFalsy();
+    expect(structured.xrefs).toEqual([
+      { type: 'SourceName', ids: firstFive, totalAvailable: 23, truncated: true },
+    ]);
+    expect(structured.nextOffset).toBe(5);
+    expect(structured.notice).toBe(
+      'More IDs remain for: SourceName (23 total). Pass offset=5 for the next page.',
+    );
+    const text = contentText(result);
+    expect(text).toContain('**SourceName** (5 of 23 total — truncated)');
+    for (const name of firstFive) expect(text).toContain(`\`${name}\``);
+  });
+
+  it('ends at offset 20 with the last three, MolGenie once', async () => {
+    const { structured } = await call({ cid: 14671316, maxPerType: 5, offset: 20 });
+
+    expect(structured.xrefs).toEqual([
+      {
+        type: 'SourceName',
+        ids: ['MolGenie', 'PubChem Reference Collection', 'CATO Research Chemicals Inc.'],
+        totalAvailable: 23,
+        truncated: false,
+      },
+    ]);
+    expect(structured).not.toHaveProperty('nextOffset');
+  });
+
+  it('walks every depositor exactly once, in the order of its first record', async () => {
+    const seen: (string | number)[] = [];
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const { structured } = await call({ cid: 14671316, maxPerType: 10, offset });
+      seen.push(...structured.xrefs[0]!.ids);
+      offset = structured.nextOffset;
+    }
+
+    expect(seen).toEqual(SOURCE_NAMES_14671316.filter((_, i) => i !== 21));
+  });
+
+  it('keeps the verify-the-CID notice for a CID PubChem has no SourceName list for', async () => {
+    const { structured } = await call({ cid: 2147483000 });
+
+    expect(structured.xrefs).toEqual([
+      { type: 'SourceName', ids: [], totalAvailable: 0, truncated: false },
+    ]);
+    expect(structured.notice).toBe(
+      'No cross-references found for CID 2147483000 across the requested type(s): SourceName. The compound may have none of these xref types, or verify the CID with pubchem_search_compounds.',
+    );
+  });
+
+  it('says SourceName names depositors, vendors and aggregators among them, on the input and output descriptions', () => {
+    const inputDescription = getCompoundXrefs.input.shape.xrefTypes.description ?? '';
+    const typeDescription =
+      getCompoundXrefs.output.shape.xrefs.element.shape.type.description ?? '';
+    const idsDescription = getCompoundXrefs.output.shape.xrefs.element.shape.ids.description ?? '';
+
+    expect(inputDescription).toMatch(/SourceName \([^)]*vendors and aggregators/);
+    expect(typeDescription).toContain('SourceName');
+    expect(idsDescription).toMatch(/SourceName[^;.]*once/);
   });
 });

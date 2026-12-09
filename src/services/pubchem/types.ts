@@ -49,10 +49,11 @@ export interface PropertyTableResponse {
   };
 }
 
-/** Synonym list for a compound */
+/** Synonym lists for a batch of compounds: one entry per CID sent, `Synonym` absent for a CID
+ * with no synonym or no record */
 export interface SynonymResponse {
   InformationList: {
-    Information: Array<{ CID: number; Synonym: string[] }>;
+    Information: Array<{ CID: number; Synonym?: string[] }>;
   };
 }
 
@@ -159,6 +160,43 @@ export interface SdqResponse {
     collection?: string;
     rows?: Array<Record<string, unknown>>;
   }>;
+}
+
+// ── link_db response types ───────────────────────────────────────────
+
+/** PubChem's link_db answer to `GetAllLinks` for one co-occurrence panel type: a
+ * `LinkDataSet`, or a `Fault` at HTTP 200 (`Code: NotFound` when the ID has no links, whether
+ * or not PubChem holds a record for it). link_db is the service behind PubChem's
+ * co-occurrence panels; it is not part of PUG REST. Every field is optional: the reader checks
+ * each one's type before using it. */
+export interface LinkDbResponse {
+  Fault?: { Code?: unknown; Message?: unknown };
+  LinkDataSet?: { LinkData?: unknown };
+}
+
+/** One `LinkData` row of the `PatentChemicalChemical` panel: a compound named beside the query
+ * compound in patents. PubChem also sends `CooccurrenceScore` (and a `RelevanceScore` per
+ * family), on a scale it does not document; this server leaves both out. */
+export interface PatentChemicalLink {
+  Evidence?: {
+    PatentChemicalChemical?: {
+      NeighborName?: unknown;
+      /** Patent families naming both compounds. */
+      NPatentFamilies?: unknown;
+      /** Patents naming both compounds. */
+      NPatents?: unknown;
+      /** A sample of those families, most relevant first, up to 5. */
+      PatentFamily?: unknown;
+    };
+  };
+  ID_2?: { CID?: unknown };
+}
+
+/** One `PatentFamily` sample of a {@link PatentChemicalLink}. */
+export interface PatentFamilySample {
+  GrantDate?: unknown;
+  RepresentativePatent?: unknown;
+  RepresentativePatentTitle?: unknown;
 }
 
 // ── Parsed output types ──────────────────────────────────────────────
@@ -299,18 +337,50 @@ export interface AssaySummary {
   targetGroups: TargetGroup[];
 }
 
-/** A single compound interaction entry (drug-drug, drug-food, or chemical-target). */
+/** The interaction kinds, in the order the tool lists them. */
+export const INTERACTION_KINDS = [
+  'drug-drug',
+  'drug-food',
+  'target',
+  'patent-cooccurrence',
+] as const;
+
+/** One interaction kind: a source of entries paged on its own. */
+export type InteractionKind = (typeof INTERACTION_KINDS)[number];
+
+/** A patent sampled from one of the patent families naming both compounds. */
+export interface SamplePatent {
+  /** Grant date as PubChem writes it (YYYY-MM-DD). Absent when PubChem sends none. */
+  grantDate?: string;
+  /** The family's representative patent (e.g. "US-5702747-A"). */
+  id: string;
+  title: string;
+}
+
+/** A single compound interaction entry: drug-drug, drug-food, chemical-target, or a compound
+ * named beside it in patents. The patent fields are set only on patent-cooccurrence entries,
+ * and each only when PubChem sends it. */
 export interface InteractionEntry {
+  /** Patent families naming both compounds. */
+  families?: number;
   /** Interaction category. */
-  kind: 'drug-drug' | 'drug-food' | 'target';
-  /** Interacting compound name as DrugBank reports it, or a target's gene or protein name with
-   * its identifier (the identifier alone when no name resolved). Absent for food interactions
-   * and any entry where the source carries no distinct partner. */
+  kind: InteractionKind;
+  /** Interacting compound name as DrugBank reports it, a target's gene or protein name with
+   * its identifier (the identifier alone when no name resolved), or a co-mentioned compound's
+   * name with its CID. Absent for food interactions and any entry where the source carries no
+   * distinct partner. */
   partner?: string;
+  /** The co-mentioned compound's CID. */
+  partnerCid?: number;
+  /** Patents naming both compounds. */
+  patents?: number;
+  /** Up to 5 of those patents, one per family, as PubChem samples them. */
+  samplePatents?: SamplePatent[];
   /** Originating source (e.g. "DrugBank", "PubChem BioAssay"). */
   source: string;
   /** The interaction statement; for a target, its assay counts and most potent active value, or
-   * its lowest active value outside the potency measurements when it has none. */
+   * its lowest active value outside the potency measurements when it has none; for a
+   * co-mentioned compound, its patent counts. */
   text: string;
 }
 
@@ -319,10 +389,11 @@ export interface InteractionEntry {
  * Every kind is backed by an ordered stream of source records, and entries are derived from
  * them: a drug-drug row whose `descr` is empty produces no entry. So `returnedCount` counts
  * entries while `totalRecords` and `recordsConsumed` count records. A target record is one
- * molecular target, so for that kind the two are 1:1. */
+ * molecular target, so for that kind the two are 1:1. A patent-cooccurrence record is one
+ * co-mentioned compound, from the list PubChem serves whole. */
 export interface InteractionKindPage {
   /** Interaction category this page covers. */
-  kind: 'drug-drug' | 'drug-food' | 'target';
+  kind: InteractionKind;
   /** Set when a target page's name lookup failed: its entries name their identifier alone. */
   namesUnavailable?: true;
   /** Set when PubChem has no record for the CID. Only the drug-food page can carry it: PUG View
@@ -363,11 +434,13 @@ export interface InteractionsResult {
    * A rejected request (400, 403, 501) or a body in a shape the parser does not expect fails
    * the same way on every re-send.
    * `reason` is set when the failure is typed: `sdq_unavailable` means PubChem's SDQ service
-   * answered with something other than SDQ data — a refusal a retry does not clear. */
+   * answered with something other than SDQ data, and `link_db_unavailable` that its patent
+   * co-occurrence service answered with something other than co-occurrence data — failures a
+   * retry does not clear. */
   failedKinds: Array<{
-    kind: string;
+    kind: InteractionKind;
     message: string;
-    reason?: 'sdq_unavailable';
+    reason?: 'sdq_unavailable' | 'link_db_unavailable';
     retryable: boolean;
   }>;
   /** Page state for each kind that resolved successfully, in the order requested. A kind
@@ -471,6 +544,14 @@ export const MASS_TYPES = ['monoisotopic_mass', 'exact_mass', 'molecular_weight'
 
 export type MassType = (typeof MASS_TYPES)[number];
 
+/** The assay types whose AID lists PUG REST serves at `assay/type/<type>/aids`, on the axis
+ * pubchem_get_summary reports as an assay's `method`: confirmatory, screening, and summary are
+ * disjoint, and doseresponse is a subset of confirmatory. PubChem's other types (cellbased,
+ * biochemical, invivo, …) cut across every method. */
+export const ASSAY_LIST_TYPES = ['confirmatory', 'screening', 'summary', 'doseresponse'] as const;
+
+export type AssayListType = (typeof ASSAY_LIST_TYPES)[number];
+
 /** All valid PubChem compound property names */
 export const COMPOUND_PROPERTIES = [
   'MolecularFormula',
@@ -500,6 +581,9 @@ export const COMPOUND_PROPERTIES = [
   'UndefinedBondStereoCount',
   'CovalentUnitCount',
   'Volume3D',
+  'PatentCount',
+  'PatentFamilyCount',
+  'LiteratureCount',
 ] as const;
 
 /** A compound property name this server accepts and keys its output by. */
@@ -557,6 +641,7 @@ export const XREF_TYPES = [
   'GeneID',
   'ProteinGI',
   'TaxonomyID',
+  'SourceName',
   ...HEADING_XREF_TYPES,
 ] as const;
 

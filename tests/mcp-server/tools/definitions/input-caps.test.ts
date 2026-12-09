@@ -5,7 +5,7 @@
  * both surfaces. Values at or under the cap behave as before, and values past the ceiling
  * still fail at the schema. Runs the real schema, handler, enrichment, and format() through
  * `runToolContract`, with the PubChem client stubbed at its method boundary. Also tables the
- * shared `cids` reader (#91) once at its own seam.
+ * shared `cids` reader (#91) and the positive 32-bit ID reader (#117) once at their own seams.
  * @module tests/mcp-server/tools/definitions/input-caps.test
  */
 
@@ -19,7 +19,11 @@ import { getCompoundInteractions } from '@/mcp-server/tools/definitions/get-comp
 import { getCompoundSafety } from '@/mcp-server/tools/definitions/get-compound-safety.tool.js';
 import { getCompoundXrefs } from '@/mcp-server/tools/definitions/get-compound-xrefs.tool.js';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
-import { INPUT_CEILING, readIdList } from '@/mcp-server/tools/definitions/input-caps.js';
+import {
+  INPUT_CEILING,
+  readIdList,
+  readPositiveInt32,
+} from '@/mcp-server/tools/definitions/input-caps.js';
 import { searchAssays } from '@/mcp-server/tools/definitions/search-assays.tool.js';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { MAX_CID } from '@/services/pubchem/types.js';
@@ -201,8 +205,12 @@ const pageSizeCases: PageSizeCase[] = [
     field: 'maxSynonyms',
     cap: 100,
     run: (value) => {
-      mockClient.getProperties.mockResolvedValue([{ CID: 2244, MolecularWeight: '180.16' }]);
-      mockClient.getSynonyms.mockResolvedValue(range(1500).map((i) => `Synonym ${i}`));
+      mockClient.getProperties.mockResolvedValue([
+        { CID: 2244, MolecularFormula: 'C9H8O4', MolecularWeight: '180.16' },
+      ]);
+      mockClient.getSynonyms.mockResolvedValue(
+        new Map([[2244, range(1500).map((i) => `Synonym ${i}`)]]),
+      );
       return runToolContract(getCompoundDetails, {
         cids: [2244],
         includeSynonyms: true,
@@ -216,7 +224,9 @@ const pageSizeCases: PageSizeCase[] = [
     field: 'maxDescriptions',
     cap: 20,
     run: (value) => {
-      mockClient.getProperties.mockResolvedValue([{ CID: 2244, MolecularWeight: '180.16' }]);
+      mockClient.getProperties.mockResolvedValue([
+        { CID: 2244, MolecularFormula: 'C9H8O4', MolecularWeight: '180.16' },
+      ]);
       mockClient.getDescription.mockResolvedValue(
         range(1500).map((i) => ({ source: 'Depositor', text: `Description ${i}` })),
       );
@@ -386,8 +396,12 @@ describe('page-size clamps reach every upstream read', () => {
   });
 
   it('get_compound_details reports both list clamps in one cappedInputs, in input order', async () => {
-    mockClient.getProperties.mockResolvedValue([{ CID: 2244, MolecularWeight: '180.16' }]);
-    mockClient.getSynonyms.mockResolvedValue(range(300).map((i) => `Synonym ${i}`));
+    mockClient.getProperties.mockResolvedValue([
+      { CID: 2244, MolecularFormula: 'C9H8O4', MolecularWeight: '180.16' },
+    ]);
+    mockClient.getSynonyms.mockResolvedValue(
+      new Map([[2244, range(300).map((i) => `Synonym ${i}`)]]),
+    );
     mockClient.getDescription.mockResolvedValue(range(30).map((i) => ({ text: `D${i}` })));
     const result = await runToolContract(getCompoundDetails, {
       cids: [2244],
@@ -758,5 +772,42 @@ describe('readIdList', () => {
     expect(result.error?.issues.map((issue) => [issue.path.join('.'), issue.code])).toEqual([
       [path, code],
     ]);
+  });
+});
+
+// ── positive 32-bit integer reader (#117) ────────────────────────────────────
+
+describe('readPositiveInt32', () => {
+  it.each<[string, number]>([
+    ['1', 1],
+    ['1956', 1956],
+    ['01000', 1000],
+    ['2147483647', 2147483647],
+    ['002147483647', 2147483647],
+  ])('reads "%s" as %i', (text, read) => {
+    expect(readPositiveInt32(text)).toBe(read);
+  });
+
+  it.each([
+    ['zero', '0'],
+    ['zeros', '00'],
+    ['one past MAX_INT32', '2147483648'],
+    ['the largest uint32', '4294967295'],
+    ['2^32', '4294967296'],
+    ['a 15-digit number', '999999999999999'],
+    ['a leading space', ' 1'],
+    ['a trailing space', '1 '],
+    ['a trailing line feed', '1\n'],
+    ['a plus sign', '+1'],
+    ['a minus sign', '-1'],
+    ['a decimal', '1.0'],
+    ['an exponent', '1e3'],
+    ['a hex literal', '0x10'],
+    ['full-width digits', '１９５６'],
+    ['Arabic-Indic digits', '١٩٥٦'],
+    ['an empty string', ''],
+    ['a name', 'EGFR'],
+  ])('reads %s ("%s") as undefined', (_label, text) => {
+    expect(readPositiveInt32(text)).toBeUndefined();
   });
 });

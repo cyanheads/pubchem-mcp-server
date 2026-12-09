@@ -68,6 +68,52 @@ describe('searchAssays handler — target query validation (#26)', () => {
     expect(mockClient.searchAssaysByTarget).not.toHaveBeenCalled();
   });
 
+  it.each(['0', '2147483648'])(
+    'throws invalid_geneid_query naming the range for geneid "%s", before any request (#117)',
+    async (targetQuery) => {
+      const ctx = createMockContext({ errors: searchAssays.errors });
+      const input = searchAssays.input.parse({ targetType: 'geneid', targetQuery });
+      const error = await Promise.resolve()
+        .then(() => searchAssays.handler(input, ctx))
+        .catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_geneid_query' },
+      });
+      expect((error as Error).message).toBe(
+        `targetType is "geneid" but targetQuery "${targetQuery}" is not a positive integer NCBI Gene ID up to 2147483647.`,
+      );
+      expect(mockClient.searchAssaysByTarget).not.toHaveBeenCalled();
+    },
+  );
+
+  it('declares the Gene ID range in invalid_geneid_query when and recovery (#117)', () => {
+    const entry = searchAssays.errors?.find((e) => e.reason === 'invalid_geneid_query');
+    expect(entry?.when).toContain('2147483647');
+    expect(entry?.recovery).toContain('2147483647');
+  });
+
+  it.each([
+    ['2147483647', '2147483647'],
+    ['01956', '01956'],
+    [' 1956 ', '1956'],
+  ])('sends geneid "%s" as "%s" and echoes it the same way (#117)', async (targetQuery, sent) => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce([600]);
+    const ctx = createMockContext({ errors: searchAssays.errors });
+    await searchAssays.handler(
+      searchAssays.input.parse({ targetType: 'geneid', targetQuery }),
+      ctx,
+    );
+
+    expect(mockClient.searchAssaysByTarget).toHaveBeenCalledWith(
+      'geneid',
+      sent,
+      expect.any(AbortSignal),
+    );
+    expect(getEnrichment(ctx).targetQuery).toBe(sent);
+  });
+
   it('accepts a numeric geneid targetQuery', async () => {
     mockClient.searchAssaysByTarget.mockResolvedValueOnce([600]);
     const ctx = createMockContext({ errors: searchAssays.errors });

@@ -173,7 +173,7 @@ describe('getCompoundDetails handler', () => {
       { CID: 999999999 },
     ]);
     mockClient.getDescription.mockResolvedValueOnce([{ text: 'Aspirin.' }]);
-    mockClient.getSynonyms.mockResolvedValueOnce(['Aspirin']);
+    mockClient.getSynonyms.mockResolvedValueOnce(new Map([[2244, ['Aspirin']]]));
     mockClient.getClassification.mockResolvedValueOnce(null);
 
     const ctx = createMockContext();
@@ -188,14 +188,18 @@ describe('getCompoundDetails handler', () => {
     expect(mockClient.getDescription).toHaveBeenCalledTimes(1);
     expect(mockClient.getDescription).toHaveBeenCalledWith(2244, expect.any(AbortSignal));
     expect(mockClient.getSynonyms).toHaveBeenCalledTimes(1);
-    expect(mockClient.getSynonyms).toHaveBeenCalledWith(2244, expect.any(AbortSignal));
+    expect(mockClient.getSynonyms).toHaveBeenCalledWith([2244], expect.any(AbortSignal));
+    // Identity, not equality: two AbortSignals compare deep-equal.
+    expect(mockClient.getSynonyms.mock.calls[0]?.[1]).toBe(ctx.signal);
     expect(mockClient.getClassification).toHaveBeenCalledTimes(1);
     expect(mockClient.getClassification).toHaveBeenCalledWith(2244, expect.any(AbortSignal));
   });
 
   it('includes synonyms when requested', async () => {
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
-    mockClient.getSynonyms.mockResolvedValueOnce(['Aspirin', 'ASA', 'Acetylsalicylic acid']);
+    mockClient.getSynonyms.mockResolvedValueOnce(
+      new Map([[2244, ['Aspirin', 'ASA', 'Acetylsalicylic acid']]]),
+    );
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244],
@@ -210,7 +214,7 @@ describe('getCompoundDetails handler', () => {
   it('caps synonyms at maxSynonyms and reports total (#24)', async () => {
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
     const allSyns = Array.from({ length: 697 }, (_, i) => `Synonym ${i}`);
-    mockClient.getSynonyms.mockResolvedValueOnce(allSyns);
+    mockClient.getSynonyms.mockResolvedValueOnce(new Map([[2244, allSyns]]));
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244],
@@ -225,6 +229,68 @@ describe('getCompoundDetails handler', () => {
     expect(result.compounds[0]!.synonymsTotal).toBe(697);
   });
 
+  it.each([
+    [
+      'fails the call when PubChem fails the synonyms request',
+      new McpError(
+        JsonRpcErrorCode.ServiceUnavailable,
+        'PubChem returned HTTP 503 after 2 attempts.',
+      ),
+    ],
+    [
+      'ends the call when the caller cancels during the synonyms request',
+      new McpError(JsonRpcErrorCode.RequestCancelled, 'PubChem request cancelled by the caller.'),
+    ],
+  ])('%s (#119)', async (_label, failure) => {
+    mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
+    mockClient.getSynonyms.mockRejectedValue(failure);
+
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [2244],
+      includeSynonyms: true,
+    });
+
+    expect(result.isError).toBe(true);
+    expect((result.structuredContent as { error: { code: number } }).error.code).toBe(failure.code);
+  });
+
+  it('reads every found CID’s synonyms from one request, matched by CID (#119)', async () => {
+    mockClient.getProperties.mockResolvedValueOnce([
+      { CID: 3672, MolecularFormula: 'C13H18O2' },
+      { CID: 999999999 },
+      { CID: 2244, MolecularFormula: 'C9H8O4' },
+    ]);
+    // Keyed by CID, in an order other than the batch's.
+    mockClient.getSynonyms.mockResolvedValueOnce(
+      new Map([
+        [2244, ['aspirin', 'ASA']],
+        [3672, ['ibuprofen']],
+      ]),
+    );
+
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [3672, 999999999, 2244],
+      includeSynonyms: true,
+    });
+
+    expect(mockClient.getSynonyms).toHaveBeenCalledTimes(1);
+    expect(mockClient.getSynonyms).toHaveBeenCalledWith([3672, 2244], expect.any(AbortSignal));
+    const { compounds } = result.structuredContent as {
+      compounds: Array<{ cid: number; synonyms?: string[]; synonymsTotal?: number }>;
+    };
+    expect(compounds.map((c) => [c.cid, c.synonyms, c.synonymsTotal])).toEqual([
+      [3672, ['ibuprofen'], 1],
+      [999999999, undefined, undefined],
+      [2244, ['aspirin', 'ASA'], 2],
+    ]);
+    // content[] puts each list under its own compound's heading.
+    const sections = readCommonMark(formatBlock(result)).split('⟨heading_open⟩');
+    const sectionOf = (cid: number) => sections.find((s) => s.includes(`CID ${cid} (`)) ?? '';
+    expect(sectionOf(3672)).toContain('⟨code_inline:ibuprofen⟩');
+    expect(sectionOf(3672)).not.toContain('aspirin');
+    expect(sectionOf(2244)).toContain('⟨code_inline:aspirin⟩ | ⟨code_inline:ASA⟩');
+  });
+
   it('strips CID from properties', async () => {
     mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
     const ctx = createMockContext();
@@ -235,7 +301,9 @@ describe('getCompoundDetails handler', () => {
   });
 
   it('uses custom properties when specified', async () => {
-    mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, XLogP: 1.2 }]);
+    mockClient.getProperties.mockResolvedValueOnce([
+      { CID: 2244, MolecularFormula: 'C9H8O4', XLogP: 1.2 },
+    ]);
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
       cids: [2244],
@@ -255,6 +323,7 @@ describe('getCompoundDetails handler', () => {
     mockClient.getProperties.mockResolvedValueOnce([
       {
         CID: 2244,
+        MolecularFormula: 'C9H8O4',
         MolecularWeight: 180.16,
         XLogP: 1.2,
         HBondDonorCount: 1,
@@ -282,6 +351,7 @@ describe('getCompoundDetails handler', () => {
     mockClient.getProperties.mockResolvedValueOnce([
       {
         CID: 99999,
+        MolecularFormula: 'C45H72N10O12',
         MolecularWeight: 900,
         XLogP: 8,
         HBondDonorCount: 7,
@@ -306,9 +376,9 @@ describe('getCompoundDetails handler', () => {
   });
 
   it('returns null pass when properties are unavailable', async () => {
-    // Compound exists (has IUPACName) but the drug-likeness inputs are missing.
+    // Compound exists (has a formula) but the drug-likeness inputs are missing.
     mockClient.getProperties.mockResolvedValueOnce([
-      { CID: 2244, IUPACName: '2-acetyloxybenzoic acid' },
+      { CID: 2244, MolecularFormula: 'C9H8O4', IUPACName: '2-acetyloxybenzoic acid' },
     ]);
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({
@@ -328,6 +398,7 @@ describe('getCompoundDetails handler', () => {
     mockClient.getProperties.mockResolvedValueOnce([
       {
         CID: 2244,
+        MolecularFormula: 'C9H8O4',
         MolecularWeight: '180.16',
         XLogP: 1.2,
         HBondDonorCount: 1,
@@ -353,6 +424,7 @@ describe('getCompoundDetails handler', () => {
     mockClient.getProperties.mockResolvedValueOnce([
       {
         CID: 2244,
+        MolecularFormula: 'C9H8O4',
         MolecularWeight: 180.16,
         XLogP: 1.2,
         HBondDonorCount: 1,
@@ -663,9 +735,15 @@ describe('getCompoundDetails format', () => {
     // PubChem now calls the stereo form "SMILES", so no line carries that bare label.
     expect(readTrailerValue(both, 'SMILES')).toBeUndefined();
 
+    // Equal to the canonical one, the isomeric line still renders: content[] carries every
+    // property structuredContent does.
     const same = textOf({ CanonicalSMILES: 'CCC', IsomericSMILES: 'CCC' });
     expect(readTrailerValue(same, 'Canonical SMILES')).toBe('CCC');
-    expect(readTrailerValue(same, 'Isomeric SMILES')).toBeUndefined();
+    expect(readTrailerValue(same, 'Isomeric SMILES')).toBe('CCC');
+
+    const isomericOnly = textOf({ IsomericSMILES: 'C[C@@H](N)O' });
+    expect(readTrailerValue(isomericOnly, 'Isomeric SMILES')).toBe('C[C@@H](N)O');
+    expect(readTrailerValue(isomericOnly, 'Canonical SMILES')).toBeUndefined();
   });
 });
 
@@ -809,6 +887,7 @@ describe('getCompoundDetails reads cid and a lone CID as cids (#91)', () => {
 /** CID 5793 (glucose) as the client returns it: keyed by this server's names, which
  * `normalizePropertyNames` maps PubChem's `SMILES` / `ConnectivitySMILES` response keys to. */
 const GLUCOSE: Record<string, unknown> = {
+  MolecularFormula: 'C6H12O6',
   IsomericSMILES: 'C([C@@H]1[C@H]([C@@H]([C@H](C(O1)O)O)O)O)O',
   CanonicalSMILES: 'C(C1C(C(C(C(O1)O)O)O)O)O',
   MolecularWeight: '180.16',
@@ -1177,6 +1256,265 @@ describe('getCompoundDetails returns Title in its default property set (#101)', 
   });
 });
 
+// ── A zero Charge renders in content[] (#115) ─────────────────────────────
+
+/** CID 2244 (aspirin) as PubChem's property table returns the default set (2026-12-09). */
+const ASPIRIN: Record<string, unknown> = {
+  MolecularFormula: 'C9H8O4',
+  MolecularWeight: '180.16',
+  IsomericSMILES: 'CC(=O)OC1=CC=CC=C1C(=O)O',
+  CanonicalSMILES: 'CC(=O)OC1=CC=CC=C1C(=O)O',
+  InChIKey: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N',
+  IUPACName: '2-acetyloxybenzoic acid',
+  XLogP: 1.2,
+  TPSA: 63.6,
+  Complexity: 212,
+  Charge: 0,
+  HBondDonorCount: 1,
+  HBondAcceptorCount: 4,
+  RotatableBondCount: 3,
+  HeavyAtomCount: 13,
+  Title: 'Aspirin',
+};
+
+/** The counts line of a one-compound format block, as a CommonMark parse reads it. */
+const countsOf = (properties: Record<string, unknown>) =>
+  readTrailerValue(
+    (
+      getCompoundDetails.format!({ compounds: [{ cid: 1, found: true, properties }] })[0] as {
+        text: string;
+      }
+    ).text,
+    'Counts',
+  );
+
+describe('getCompoundDetails renders a zero Charge on both surfaces (#115)', () => {
+  beforeEach(() => {
+    mockClient.getProperties.mockImplementation(async (cids: number[], props: string[]) =>
+      cids.map((CID) => ({
+        CID,
+        ...Object.fromEntries(props.flatMap((p) => (p in ASPIRIN ? [[p, ASPIRIN[p]]] : []))),
+      })),
+    );
+  });
+
+  it('answers { cids: [2244], properties: ["Charge"] } with Charge: 0 on both surfaces', async () => {
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [2244],
+      properties: ['Charge'],
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as Structured).compounds[0]!.properties).toEqual({
+      Charge: 0,
+    });
+    expect(readTrailerValue(formatBlock(result), 'Counts')).toBe('Charge: 0');
+  });
+
+  it('closes the default-set counts line for CID 2244 with Charge: 0', async () => {
+    const result = await runToolContract(getCompoundDetails, { cids: [2244] });
+
+    expect((result.structuredContent as Structured).compounds[0]!.properties.Charge).toBe(0);
+    expect(readTrailerValue(formatBlock(result), 'Counts')).toBe(
+      'HBD: 1 | HBA: 4 | Rotatable: 3 | Heavy: 13 | Charge: 0',
+    );
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ['a positive charge', { HeavyAtomCount: 5, Charge: 1 }, 'Heavy: 5 | Charge: 1'],
+    ['a negative charge', { Charge: -2 }, 'Charge: -2'],
+    [
+      'zero counts beside a zero charge',
+      { HBondDonorCount: 0, HBondAcceptorCount: 0, RotatableBondCount: 0, Charge: 0 },
+      'HBD: 0 | HBA: 0 | Rotatable: 0 | Charge: 0',
+    ],
+  ])('renders %s', (_label, properties, counts) => {
+    expect(countsOf(properties)).toBe(counts);
+  });
+
+  it('renders no Charge for a record without one', () => {
+    expect(countsOf({ HBondDonorCount: 1, HeavyAtomCount: 13 })).toBe('HBD: 1 | Heavy: 13');
+    expect(countsOf({ MolecularWeight: 18.015 })).toBeUndefined();
+  });
+
+  it('keeps a zero descriptor beside a zero charge', () => {
+    const text = (
+      getCompoundDetails.format!({
+        compounds: [{ cid: 1, found: true, properties: { TPSA: 0, Charge: 0 } }],
+      })[0] as { text: string }
+    ).text;
+    expect(readTrailerValue(text, 'Descriptors')).toBe('TPSA: 0');
+    expect(readTrailerValue(text, 'Counts')).toBe('Charge: 0');
+  });
+});
+
+// ── Patent and literature counts; a CID is found by its formula (#118) ─────
+
+const COUNTS = ['PatentCount', 'PatentFamilyCount', 'LiteratureCount'];
+
+/** Rows PUG REST's property table returned for the counts (2026-12-09): each found CID carries
+ * MolecularFormula beside them, non-live 130000000 included, whose counts are all 0. */
+const COUNT_RECORDS = new Map<number, Record<string, unknown>>([
+  [
+    9554,
+    {
+      MolecularFormula: 'C8HF15O2',
+      PatentCount: 30922,
+      PatentFamilyCount: 11904,
+      LiteratureCount: 5817,
+    },
+  ],
+  [
+    14671316,
+    { MolecularFormula: 'C8HF15O2', PatentCount: 25, PatentFamilyCount: 4, LiteratureCount: 6 },
+  ],
+  [
+    24848983,
+    { MolecularFormula: 'C8HF15O2', PatentCount: 0, PatentFamilyCount: 0, LiteratureCount: 5 },
+  ],
+  [
+    130000000,
+    { MolecularFormula: 'C10H14N2O', PatentCount: 0, PatentFamilyCount: 0, LiteratureCount: 0 },
+  ],
+]);
+
+/** What PUG REST sent for a CID it has no record for (2026-12-09): no formula, but a zero for
+ * some or all of the counts, depending on the batch. */
+const NO_RECORD_COUNT_ROWS: [string, Record<string, unknown>][] = [
+  ['every count, beside found CIDs', { PatentCount: 0, PatentFamilyCount: 0, LiteratureCount: 0 }],
+  ['LiteratureCount alone, in a batch of CIDs it has no record for', { LiteratureCount: 0 }],
+  ['PatentCount alone, beside found CIDs', { PatentCount: 0 }],
+];
+
+/** Answers getProperties from {@link COUNT_RECORDS}, with `noRecord` for any other CID. */
+function serveCountRows(noRecord = NO_RECORD_COUNT_ROWS[0]![1]) {
+  mockClient.getProperties.mockImplementation(async (cids: number[], props: string[]) =>
+    cids.map((CID) => {
+      const record = COUNT_RECORDS.get(CID);
+      if (!record) return { CID, ...noRecord };
+      return {
+        CID,
+        ...Object.fromEntries(props.flatMap((p) => (p in record ? [[p, record[p]]] : []))),
+      };
+    }),
+  );
+}
+
+/** The format block from the heading of `cid` to the next heading, or to the end. */
+const sectionOf = (text: string, cid: number) => {
+  const start = text.indexOf(`## CID ${cid} `);
+  const end = text.indexOf('## CID ', start + 1);
+  return text.slice(start, end === -1 ? undefined : end);
+};
+
+describe('getCompoundDetails returns patent and literature counts on request (#118)', () => {
+  beforeEach(() => serveCountRows());
+
+  it('answers { cids: [9554, 14671316, 24848983, 999999999] } with each count as a number, zeros included, on both surfaces', async () => {
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [9554, 14671316, 24848983, 999999999],
+      properties: COUNTS,
+    } as never);
+
+    expect(result.isError).toBeFalsy();
+    expect(requestedProperties()).toEqual([withFormula(COUNTS)]);
+    expect((result.structuredContent as Structured).compounds).toEqual([
+      {
+        cid: 9554,
+        found: true,
+        live: true,
+        properties: { PatentCount: 30922, PatentFamilyCount: 11904, LiteratureCount: 5817 },
+      },
+      {
+        cid: 14671316,
+        found: true,
+        live: true,
+        properties: { PatentCount: 25, PatentFamilyCount: 4, LiteratureCount: 6 },
+      },
+      {
+        cid: 24848983,
+        found: true,
+        live: true,
+        properties: { PatentCount: 0, PatentFamilyCount: 0, LiteratureCount: 5 },
+      },
+      { cid: 999999999, found: false, properties: {} },
+    ]);
+
+    const text = formatBlock(result);
+    expect(sectionOf(text, 9554)).toContain(
+      '**PatentCount:** 30922 | **PatentFamilyCount:** 11904 | **LiteratureCount:** 5817',
+    );
+    expect(sectionOf(text, 24848983)).toBe(
+      '## CID 24848983 (found, live)\n**Properties:**\n**PatentCount:** 0 | **PatentFamilyCount:** 0 | **LiteratureCount:** 5\n\n',
+    );
+    expect(sectionOf(text, 999999999)).toBe('## CID 999999999 — not found in PubChem\n');
+  });
+
+  it.each(NO_RECORD_COUNT_ROWS)(
+    'reports a CID whose row holds %s, and no formula, as not found with no properties',
+    async (_label, row) => {
+      serveCountRows(row);
+
+      const result = await runToolContract(getCompoundDetails, {
+        cids: [9554, 999999999],
+        properties: COUNTS,
+      } as never);
+
+      expect((result.structuredContent as Structured).compounds[1]).toEqual({
+        cid: 999999999,
+        found: false,
+        properties: {},
+      });
+      expect(sectionOf(formatBlock(result), 999999999)).toBe(
+        '## CID 999999999 — not found in PubChem\n',
+      );
+      // A CID not found draws no status lookup.
+      expect(mockClient.getLiveStatus).toHaveBeenCalledWith([9554], expect.any(AbortSignal));
+    },
+  );
+
+  it('answers { cids: [999999999], properties: ["PatentCount"] } as not found', async () => {
+    serveCountRows({ PatentCount: 0 });
+
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [999999999],
+      properties: ['PatentCount'],
+    } as never);
+
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as Structured).compounds).toEqual([
+      { cid: 999999999, found: false, properties: {} },
+    ]);
+    expect(formatBlock(result)).toContain('## CID 999999999 — not found in PubChem');
+    expect(mockClient.getLiveStatus).not.toHaveBeenCalled();
+  });
+
+  it('keeps non-live CID 130000000, whose counts are all 0, found with each 0 on both surfaces', async () => {
+    const result = await runToolContract(getCompoundDetails, {
+      cids: [130000000],
+      properties: COUNTS,
+    } as never);
+
+    expect((result.structuredContent as Structured).compounds).toEqual([
+      {
+        cid: 130000000,
+        found: true,
+        live: true,
+        properties: { PatentCount: 0, PatentFamilyCount: 0, LiteratureCount: 0 },
+      },
+    ]);
+    expect(formatBlock(result)).toContain(
+      '**PatentCount:** 0 | **PatentFamilyCount:** 0 | **LiteratureCount:** 0',
+    );
+  });
+
+  it('leaves the counts out of the default core set', async () => {
+    await runToolContract(getCompoundDetails, { cids: [9554] });
+
+    expect(requestedProperties()).toEqual([CORE_SET]);
+  });
+});
+
 // ── Non-live CIDs carry live: false and their preferred CID (#105) ─────────
 
 /** Statuses as PubChem returned them (sids and cids_type=preferred, 2026-12-03): CIDs 10 and
@@ -1334,10 +1672,11 @@ describe('getCompoundDetails reports non-live CIDs and their preferred CID (#105
   });
 
   it('reads the status before the PUG View fan-out, so it never waits behind it', async () => {
-    mockClient.getSynonyms.mockResolvedValue(['Aspirin']);
+    mockClient.getSynonyms.mockResolvedValue(new Map([[2244, ['Aspirin']]]));
 
     await runToolContract(getCompoundDetails, { cids: [10, 2244], includeSynonyms: true });
 
+    expect(mockClient.getSynonyms).toHaveBeenCalledOnce();
     const preferredAt = mockClient.getPreferredCids.mock.invocationCallOrder[0]!;
     for (const synonymsAt of mockClient.getSynonyms.mock.invocationCallOrder) {
       expect(preferredAt).toBeLessThan(synonymsAt);
@@ -1348,7 +1687,7 @@ describe('getCompoundDetails reports non-live CIDs and their preferred CID (#105
     mockClient.getLiveStatus.mockRejectedValue(
       new McpError(JsonRpcErrorCode.ServiceUnavailable, 'PubChem returned HTTP 503.'),
     );
-    mockClient.getSynonyms.mockResolvedValue(['a', 'b', 'c']);
+    mockClient.getSynonyms.mockResolvedValue(new Map([[2244, ['a', 'b', 'c']]]));
 
     const result = await runToolContract(getCompoundDetails, {
       cids: [2244],
