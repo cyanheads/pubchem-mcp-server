@@ -77,6 +77,14 @@ describe('compoundResource', () => {
     });
   });
 
+  it('throws cid_not_found for a row padded with zero counts but no formula', async () => {
+    mockClient.getProperties.mockResolvedValueOnce([{ CID: 999999999, PatentCount: 0 }]);
+    await expect(compoundResource.handler({ cid: 999999999 }, ctx())).rejects.toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      data: { reason: 'cid_not_found', cid: 999999999 },
+    });
+  });
+
   it('throws cid_not_found for an empty result', async () => {
     mockClient.getProperties.mockResolvedValueOnce([]);
     await expect(compoundResource.handler({ cid: 1 }, ctx())).rejects.toMatchObject({

@@ -30,8 +30,12 @@ export const compoundResource = resource('pubchem://compound/{cid}', {
     const client = getPubChemClient();
     const rows = await client.getProperties([params.cid], [...DEFAULT_PROPERTIES], ctx.signal);
     const row = rows[0];
-    // PubChem returns HTTP 200 with a {CID}-only row for a nonexistent CID — treat as not-found.
-    if (!row || !Object.keys(row).some((k) => k !== 'CID')) {
+    /**
+     * PubChem answers a CID it has no record for with HTTP 200 and a row holding the CID, plus a
+     * zero for any patent or literature count requested. Every compound has a formula, which the
+     * default set requests, so a row without one is a CID PubChem has no record for.
+     */
+    if (row?.MolecularFormula === undefined) {
       throw ctx.fail('cid_not_found', `No PubChem compound found for CID ${params.cid}.`, {
         cid: params.cid,
       });
