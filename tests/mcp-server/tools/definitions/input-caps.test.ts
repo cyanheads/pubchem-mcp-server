@@ -31,12 +31,13 @@ import { MAX_CID } from '@/services/pubchem/types.js';
 const mockClient = {
   getAssayCidPage: vi.fn(),
   getAssayStatus: vi.fn(),
+  getAssaySummariesByAid: vi.fn(),
   getAssaySummary: vi.fn(),
   getClassification: vi.fn(),
   getDescription: vi.fn(),
-  getEntitySummary: vi.fn(),
   getInteractions: vi.fn(),
   getLiveStatus: vi.fn(),
+  getParentCid: vi.fn(),
   getPreferredCids: vi.fn(),
   getProperties: vi.fn(),
   getSafetyData: vi.fn(),
@@ -64,6 +65,8 @@ beforeEach(() => {
     async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
   );
   mockClient.getPreferredCids.mockResolvedValue(new Map());
+  // PubChem's answer for a compound it records no parent for.
+  mockClient.getParentCid.mockResolvedValue(null);
   // A not-found AID's status read: PubChem's answer for an AID it never issued.
   mockClient.getAssayStatus.mockResolvedValue(null);
 });
@@ -651,7 +654,7 @@ describe('pubchem_search_compounds identifiers (cap 25)', () => {
 
 describe('pubchem_get_summary identifiers (cap 10)', () => {
   beforeEach(() => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValue(new Map());
   });
 
   it('serves 10 identifiers with no unprocessed list or cappedInputs', async () => {
@@ -671,9 +674,9 @@ describe('pubchem_get_summary identifiers (cap 10)', () => {
     const result = await runToolContract(getSummary, { entityType: 'assay', identifiers });
     const sc = structured(result);
 
-    expect(mockClient.getEntitySummary.mock.calls.map(([, id]) => id)).toEqual(
+    expect(mockClient.getAssaySummariesByAid.mock.calls.map(([aids]) => aids)).toEqual([
       identifiers.slice(0, 10).map(Number),
-    );
+    ]);
     expect(sc.unprocessed).toEqual(['2989', '2988']);
     expect(sc.cappedInputs).toEqual([
       { input: 'identifiers', requested: 12, served: 10, unprocessed: 2 },

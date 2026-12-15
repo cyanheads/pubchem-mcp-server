@@ -66,7 +66,7 @@ import type {
   TargetGroup,
   XrefResponse,
 } from './types.js';
-import { ASSAY_LIST_TYPES, LISTKEY_SIZE_CAP, PROPERTY_NAME_MAP } from './types.js';
+import { ASSAY_LIST_TYPES, LISTKEY_SIZE_CAP, MAX_CID, PROPERTY_NAME_MAP } from './types.js';
 
 const isNotFound = (error: unknown): boolean =>
   error instanceof McpError && error.code === JsonRpcErrorCode.NotFound;
@@ -148,11 +148,13 @@ const cancellation = (reason: unknown): McpError =>
 
 // ── Rate Limiter ─────────────────────────────────────────────────────
 
-/** Sliding-window rate limiter. Queues requests exceeding maxPerSecond. */
+/** Sliding-window rate limiter. Queues requests exceeding maxPerSecond, first come first served,
+ * except that a request that yields waits until no other is queued. */
 class RateLimiter {
   private readonly timestamps: number[] = [];
   private readonly max: number;
   private readonly queue: Array<() => void> = [];
+  private readonly yielding: Array<() => void> = [];
   private draining = false;
 
   constructor(maxPerSecond: number) {
@@ -160,7 +162,8 @@ class RateLimiter {
   }
 
   /** Waits for a slot. A caller that cancels while queued leaves the queue without taking one. */
-  acquire(signal?: AbortSignal): Promise<void> {
+  acquire(signal?: AbortSignal, yields = false): Promise<void> {
+    const queue = yields ? this.yielding : this.queue;
     return new Promise<void>((resolve, reject) => {
       if (signal?.aborted) {
         reject(cancellation(signal.reason));
@@ -171,18 +174,18 @@ class RateLimiter {
         resolve();
       };
       const withdraw = () => {
-        this.queue.splice(this.queue.indexOf(grant), 1);
+        queue.splice(queue.indexOf(grant), 1);
         reject(cancellation(signal?.reason));
       };
       signal?.addEventListener('abort', withdraw, { once: true });
-      this.queue.push(grant);
+      queue.push(grant);
       if (!this.draining) void this.drain();
     });
   }
 
   private async drain(): Promise<void> {
     this.draining = true;
-    while (this.queue.length > 0) {
+    while (this.queue.length + this.yielding.length > 0) {
       const now = Date.now();
       const cutoff = now - 1000;
       while (this.timestamps[0] != null && this.timestamps[0] <= cutoff) {
@@ -190,7 +193,7 @@ class RateLimiter {
       }
       if (this.timestamps.length < this.max) {
         this.timestamps.push(Date.now());
-        this.queue.shift()?.();
+        (this.queue.shift() ?? this.yielding.shift())?.();
       } else {
         const oldest = this.timestamps[0] ?? Date.now();
         const wait = oldest + 1000 - Date.now();
@@ -206,10 +209,12 @@ class RateLimiter {
 /** A request's options, with the caller's cancellation signal required at every call site —
  * `undefined` only where no caller signal exists. `sideLookup` marks a best-effort request
  * beside the call's main one: it runs under {@link SIDE_LOOKUP_MS} instead of the call's whole
- * budget, with no retry. */
+ * budget, with no retry. `yields` marks one of many such requests, which waits for the rate limit
+ * behind every request, of any call, that is not marked. */
 type FetchInit = Omit<RequestInit, 'signal'> & {
   signal: AbortSignal | undefined;
   sideLookup?: true;
+  yields?: true;
 };
 
 /** Waits `ms`, or rejects with the cancellation as soon as `signal` aborts. */
@@ -261,13 +266,15 @@ const ATTEMPT_TIMEOUT_MS = 30_000;
  * hung lookup holds the call this long at most, and is not retried. */
 const SIDE_LOOKUP_MS = 8_000;
 
-/** How long a compound status PubChem returned stays read (#105). A CID turns non-live only when
- * its last live substance is withdrawn, so an hour-old answer is current, while a search and the
- * details and resource reads that follow it in one session share one read rather than each
- * spending a request of the rate limit. */
+/** How long a compound status PubChem returned stays read (#105), and a parent compound with it. A
+ * CID turns non-live only when its last live substance is withdrawn, and its parent follows from its
+ * structure, so an hour-old answer is current, while a search and the details and resource reads
+ * that follow it in one session share one read rather than each spending a request of the rate
+ * limit. */
 const STATUS_TTL_MS = 60 * 60_000;
 
-/** Bound on the CIDs whose status the client keeps, per lookup, at about 100 bytes each. */
+/** Bound on the CIDs whose status or parent the client keeps, per lookup, at about 100 bytes
+ * each. */
 const STATUS_CACHE_MAX = 10_000;
 
 /** How long an assay type's AID list stays read (#113). New assays join a list as PubChem
@@ -541,6 +548,14 @@ function findSection(sections: PugViewSection[], heading: string): PugViewSectio
   return;
 }
 
+/** The CID a PUG View "Parent Compound" entry opens with: "CID 4091 (Metformin)", or "CID 179068158"
+ * alone when that compound has no title. The title is free text and can hold numbers of its own, so
+ * only the start is read. Undefined when the text opens with no CID. */
+function leadingCid(text: string): number | undefined {
+  const cid = Number(/^CID (\d+)\b/.exec(text.trim())?.[1]);
+  return cid >= 1 && cid <= MAX_CID ? cid : undefined;
+}
+
 /** Extract all text strings from a PUG View section and its children */
 function extractStrings(section: PugViewSection): string[] {
   const strings: string[] = [];
@@ -727,20 +742,18 @@ function parseCodedStatement(
   return;
 }
 
-/** Standard GHS precautionary statement text, keyed by P-code exactly as
- * `parsePrecautionaryCodes` emits it — individual codes ("P261") and combined codes
- * ("P305+P351+P338") alike. Decoding a standardized code to its official text is a lookup,
- * not fabrication — the same static-table decode already applied to pictogram codes.
+/** Standard GHS precautionary statement text by P-code. A combined code ("P305+P351+P338") has
+ * an entry only where its text differs from its components' texts in order; {@link decodePCode}
+ * assembles the rest. Decoding a standardized code to its official text is a lookup, not
+ * fabrication — the same static-table decode already applied to pictogram codes.
  * Primary reference: UN GHS Rev. 10 Annex 3 (2023) — the revision PubChem's GHS depositors
  * follow — transcribed verbatim (British-English "vapours", consistent with the H-code text).
- * Combined-code text is assembled from its component single statements, exactly as Annex 3
- * §A3.2.5.2 prescribes. Codes carrying a free-fill "…" the label author must supply (P501
- * disposal method, P411 temperature, P320/P321 first-aid reference) and codes deleted in
- * Rev. 10 (P201, P202, and the P310–P315 family superseded by P316–P319) are omitted — they
- * fall back to "" and are reported as `decoded: false`. The one placeholder resolved rather
- * than omitted is P264, rendered with its near-universal "hands" body-part fill ("Wash hands
- * thoroughly after handling.") in place of the bare "Wash [and …] …" template — a decode a
- * reader can act on.
+ * Codes carrying a free-fill "…" the label author must supply (P501 disposal method, P411
+ * temperature, P320/P321 first-aid reference) and codes deleted in Rev. 10 (P201, P202, and the
+ * P310–P315 family superseded by P316–P319) are omitted — they fall back to "" and are reported
+ * as `decoded: false`. The one placeholder resolved rather than omitted is P264, rendered with
+ * its near-universal "hands" body-part fill ("Wash hands thoroughly after handling.") in place
+ * of the bare "Wash [and …] …" template — a decode a reader can act on.
  *
  * Codes are added only against Rev. 10 itself. PubChem's own P-code reference
  * (pubchem.ncbi.nlm.nih.gov/ghs) is NOT a usable source despite being the upstream: it is
@@ -787,7 +800,6 @@ const PRECAUTIONARY_STATEMENTS: Record<string, string> = {
   P262: 'Do not get in eyes, on skin, or on clothing.',
   P263: 'Avoid contact during pregnancy and while nursing.',
   P264: 'Wash hands thoroughly after handling.',
-  'P264+P265': 'Wash hands thoroughly after handling. Do not touch eyes.',
   P265: 'Do not touch eyes.',
   P270: 'Do not eat, drink or smoke when using this product.',
   P271: 'Use only outdoors or with adequate ventilation.',
@@ -799,25 +811,12 @@ const PRECAUTIONARY_STATEMENTS: Record<string, string> = {
   P284: 'In case of inadequate ventilation wear respiratory protection.',
   // Response (P3xx)
   P301: 'IF SWALLOWED:',
-  'P301+P316': 'IF SWALLOWED: Get emergency medical help immediately.',
-  'P301+P317': 'IF SWALLOWED: Get medical help.',
-  'P301+P330+P331': 'IF SWALLOWED: Rinse mouth. Do NOT induce vomiting.',
   P302: 'IF ON SKIN:',
-  'P302+P334': 'IF ON SKIN: Immerse in cool water [or wrap in wet bandages].',
-  'P302+P352': 'IF ON SKIN: Wash with plenty of water/…',
   P303: 'IF ON SKIN (or hair):',
-  'P303+P361+P353':
-    'IF ON SKIN (or hair): Take off immediately all contaminated clothing. Rinse affected areas with water [or shower].',
   P304: 'IF INHALED:',
-  'P304+P340': 'IF INHALED: Remove person to fresh air and keep comfortable for breathing.',
   P305: 'IF IN EYES:',
-  'P305+P351+P338':
-    'IF IN EYES: Rinse cautiously with water for several minutes. Remove contact lenses, if present and easy to do. Continue rinsing.',
-  'P305+P354+P338':
-    'IF IN EYES: Immediately rinse with water for several minutes. Remove contact lenses, if present and easy to do. Continue rinsing.',
   P306: 'IF ON CLOTHING:',
   P308: 'IF exposed or concerned:',
-  'P308+P316': 'IF exposed or concerned: Get emergency medical help immediately.',
   P316: 'Get emergency medical help immediately.',
   P317: 'Get medical help.',
   P318: 'IF exposed or concerned, get medical advice.',
@@ -826,17 +825,13 @@ const PRECAUTIONARY_STATEMENTS: Record<string, string> = {
   P330: 'Rinse mouth.',
   P331: 'Do NOT induce vomiting.',
   P332: 'If skin irritation occurs:',
-  'P332+P317': 'If skin irritation occurs: Get medical help.',
   P333: 'If skin irritation or rash occurs:',
-  'P333+P317': 'If skin irritation or rash occurs: Get medical help.',
   P334: 'Immerse in cool water [or wrap in wet bandages].',
   P335: 'Brush off loose particles from skin.',
   P337: 'If eye irritation persists:',
-  'P337+P317': 'If eye irritation persists: Get medical help.',
   P338: 'Remove contact lenses, if present and easy to do. Continue rinsing.',
   P340: 'Remove person to fresh air and keep comfortable for breathing.',
   P342: 'If experiencing respiratory symptoms:',
-  'P342+P316': 'If experiencing respiratory symptoms: Get emergency medical help immediately.',
   P351: 'Rinse cautiously with water for several minutes.',
   P352: 'Wash with plenty of water/…',
   P353: 'Rinse affected areas with water [or shower].',
@@ -860,15 +855,11 @@ const PRECAUTIONARY_STATEMENTS: Record<string, string> = {
   P391: 'Collect spillage.',
   // Storage (P4xx)
   P402: 'Store in a dry place.',
-  'P402+P404': 'Store in a dry place. Store in a closed container.',
   P403: 'Store in a well-ventilated place.',
-  'P403+P233': 'Store in a well-ventilated place. Keep container tightly closed.',
-  'P403+P235': 'Store in a well-ventilated place. Keep cool.',
   P404: 'Store in a closed container.',
   P405: 'Store locked up.',
   P407: 'Maintain air gap between stacks or pallets.',
   P410: 'Protect from sunlight.',
-  'P410+P403': 'Protect from sunlight. Store in a well-ventilated place.',
   P420: 'Store separately.',
   // Disposal (P5xx)
   P502: 'Refer to manufacturer or supplier for information on recovery or recycling.',
@@ -877,6 +868,16 @@ const PRECAUTIONARY_STATEMENTS: Record<string, string> = {
 /** Matches one P-code — individual ("P261") or combined ("P305+P351+P338"). Greedy on the
  * `+` groups so a combined code is captured whole rather than as its first component. */
 const P_CODE_PATTERN = /\bP\d{3}(?:\+P\d{3})*\b/g;
+
+/** A P-code's standard text: its own table entry, else a combined code's component statements in
+ * order, which is how Annex 3 §A3.2.5.2 assembles a combined statement. Undefined when any
+ * component has no entry — a partial text would drop a condition or an action unannounced. */
+function decodePCode(code: string): string | undefined {
+  const entry = PRECAUTIONARY_STATEMENTS[code];
+  if (entry !== undefined || !code.includes('+')) return entry;
+  const parts = code.split('+').map((part) => PRECAUTIONARY_STATEMENTS[part]);
+  return parts.includes(undefined) ? undefined : parts.join(' ');
+}
 
 /** Parse PubChem's precautionary code list — e.g. "P261, P264+P265, P405, and P501 (click each
  * P-code to see the statement)" — into precautionary statement entries.
@@ -889,15 +890,16 @@ const P_CODE_PATTERN = /\bP\d{3}(?:\+P\d{3})*\b/g;
  * costs no data. It also subsumes the terminal Oxford "and" without special-casing it.
  *
  * PubChem deposits precautionary statements as bare codes (no text), so each code is decoded to
- * its standard UN GHS statement via PRECAUTIONARY_STATEMENTS. A code absent from the table
- * (free-fill placeholder or Rev. 10-deleted code) yields `statement: ''` with `decoded: false`,
- * so a consumer can tell an undecoded code from a genuinely empty statement. */
+ * its standard UN GHS statement by {@link decodePCode}. A code it has no text for (a free-fill
+ * placeholder, a Rev. 10-deleted code, or a combined code holding either) yields
+ * `statement: ''` with `decoded: false`, so a consumer can tell an undecoded code from a
+ * genuinely empty statement. */
 function parsePrecautionaryCodes(
   text: string,
 ): Array<{ code: string; statement: string; decoded: boolean }> {
   const entries: Array<{ code: string; statement: string; decoded: boolean }> = [];
   for (const [code] of text.matchAll(P_CODE_PATTERN)) {
-    const statement = PRECAUTIONARY_STATEMENTS[code];
+    const statement = decodePCode(code);
     entries.push({ code, statement: statement ?? '', decoded: statement !== undefined });
   }
   return entries;
@@ -1058,9 +1060,25 @@ const settleOutcome = (outcomes: readonly string[]): string =>
 /** One target of an AID while the table is read: the record or `otherTargets` entry it fills,
  * every row's outcome, and each distinct value with the outcomes of the rows that carry it. */
 interface TargetRows {
-  holder: { outcome: string; activityValues: ActivityValue[] };
+  holder: BioactivityRow | AssayTargetActivity;
   outcomes: string[];
   values: Map<string, { entry: ActivityValue; outcomes: string[] }>;
+}
+
+/** Give a target the identifiers one of its rows names, keeping any it already has. PubChem lists
+ * some targets on a Gene-ID-only row ahead of the row that pairs the Gene ID with an accession. */
+function nameTarget(
+  holder: TargetRows['holder'],
+  accession: string | undefined,
+  geneId: number | undefined,
+): void {
+  if ('aid' in holder) {
+    if (accession) holder.targetAccession ??= accession;
+    if (geneId) holder.targetGeneId ??= geneId;
+  } else {
+    if (accession) holder.accession ??= accession;
+    if (geneId) holder.geneId ??= geneId;
+  }
 }
 
 /**
@@ -1115,6 +1133,11 @@ export class PubChemClient {
   /** The CID PubChem answered for each CID, itself included, as {@link getPreferredCids} last
    * read it. */
   private readonly preferredCache = new TtlCache<number, number>(STATUS_TTL_MS, STATUS_CACHE_MAX);
+  /** Each CID's parent compound, null for a CID with none, as {@link getParentCid} last read it. */
+  private readonly parentCache = new TtlCache<number, number | null>(
+    STATUS_TTL_MS,
+    STATUS_CACHE_MAX,
+  );
   /** Each assay type's AID list, sorted ascending, as {@link downloadTypeList} last read it. The
    * client is one per process, so every call shares these. */
   private readonly typeLists = new TtlCache<AssayListType, Int32Array>(
@@ -1150,7 +1173,7 @@ export class PubChemClient {
    * failed upstream. */
   private async fetchResponse<T>(
     url: string,
-    { signal, sideLookup, ...init }: FetchInit,
+    { signal, sideLookup, yields, ...init }: FetchInit,
     read: (response: Response) => Promise<T>,
   ): Promise<T> {
     const method = init.method ?? 'GET';
@@ -1165,7 +1188,7 @@ export class PubChemClient {
       }
       return await withRetry(
         async (attempt) => {
-          await this.rateLimiter.acquire(attempt.signal);
+          await this.rateLimiter.acquire(attempt.signal, yields);
           let response: Response;
           try {
             response = await fetchWithTimeout(
@@ -1610,6 +1633,44 @@ export class PubChemClient {
     return new Map([...answered].filter(([cid, answer]) => answer !== cid));
   }
 
+  /** The CID PubChem gives as a compound's parent, from one side lookup on PUG View: for a salt,
+   * mixture, or ion, the component PubChem treats as the important part of the molecule. PUG REST
+   * has no batched route to it: `cids_type=parent` answered 404 for every CID tried (2026-12-14),
+   * so a call sends one request per compound. They yield the rate limit to every other request:
+   * otherwise one call's lookups would run out the time limit of another call's status read.
+   *
+   * Null when PubChem gives none: its 404 "No data found", a compound it names as its own parent,
+   * and its 404 "No record found", for a CID it has no record of. Throws when PubChem fails the
+   * lookup, any other 404 included, or answers 2xx with no CID to read, so a caller can tell a
+   * parent it could not read from none. A CID read in the last {@link STATUS_TTL_MS} is answered
+   * from that read, "none" included, with no request. */
+  async getParentCid(cid: number, signal?: AbortSignal): Promise<number | null> {
+    const read = this.parentCache.get(cid);
+    if (read !== undefined) return read;
+    let parent: number | null;
+    try {
+      parent = await this.fetchResponse(
+        `${this.viewBase}/data/compound/${cid}/JSON?heading=Parent+Compound`,
+        { signal, sideLookup: true, yields: true },
+        async (response) => {
+          const data = JSON.parse(await response.text()) as Partial<PugViewResponse>;
+          const section = findSection(data.Record?.Section ?? [], 'Parent Compound');
+          for (const text of section ? extractStrings(section) : []) {
+            const named = leadingCid(text);
+            if (named !== undefined) return named === cid ? null : named;
+          }
+          throw new Error('the response names no parent CID');
+        },
+      );
+    } catch (error) {
+      const noParent = isNotFound(error) && faultOf(error)?.includes('No data found');
+      if (!noParent && !isMissingRecord(error)) throw error;
+      parent = null;
+    }
+    this.parentCache.set(cid, parent);
+    return parent;
+  }
+
   /** Every synonym PubChem lists for each CID, from one request over the batch (#119), keyed by
    * the CID each entry of the answer names: an entry for each CID sent that has a synonym.
    * PubChem answers one entry per CID sent, a CID with no synonym or no record as its CID alone,
@@ -2011,11 +2072,11 @@ export class PubChemClient {
     };
 
     // One record per AID. Its first target fills the record; each further target the AID's
-    // rows name joins otherTargets. A target's rows — one per substance tested and measurement —
-    // settle its outcome once all are read, and every activity value stays with the target its
-    // row names, tagged with its rows' outcome when that differs from the target's. The assay
-    // type and PubMed IDs describe the AID, so every row contributes to them whichever target
-    // it names.
+    // rows name joins otherTargets, and each target takes the first accession and the first Gene
+    // ID its rows name. A target's rows — one per substance tested and measurement — settle its
+    // outcome once all are read, and every activity value stays with the target its row names,
+    // tagged with its rows' outcome when that differs from the target's. The assay type and
+    // PubMed IDs describe the AID, so every row contributes to them whichever target it names.
     const byAid = new Map<
       number,
       { row: BioactivityRow; targets: Map<string, TargetRows>; pmids: Set<number> }
@@ -2037,28 +2098,26 @@ export class PubChemClient {
           outcome,
           activityValues: [],
         };
-        if (accession) row.targetAccession = accession;
-        if (geneId) row.targetGeneId = geneId;
         const first: TargetRows = { holder: row, outcomes: [], values: new Map() };
         assay = { row, targets: new Map([[key, first]]), pmids: new Set() };
         byAid.set(aid, assay);
       }
-      const assayType = assayTypeIdx >= 0 ? String(cell[assayTypeIdx] ?? '') : '';
-      if (assayType.trim()) assay.row.assayType ??= assayType;
-      // A blank cell coerces to 0 and fails the positivity check with any other non-ID.
-      const pmid = pmidIdx >= 0 ? Number(cell[pmidIdx] ?? '') : 0;
-      if (Number.isSafeInteger(pmid) && pmid > 0) assay.pmids.add(pmid);
       let target = assay.targets.get(key);
       if (!target) {
         const other: AssayTargetActivity = { outcome, activityValues: [] };
-        if (accession) other.accession = accession;
-        if (geneId) other.geneId = geneId;
         assay.row.otherTargets ??= [];
         assay.row.otherTargets.push(other);
         target = { holder: other, outcomes: [], values: new Map() };
         assay.targets.set(key, target);
       }
+      nameTarget(target.holder, accession, geneId);
       target.outcomes.push(outcome);
+
+      const assayType = assayTypeIdx >= 0 ? String(cell[assayTypeIdx] ?? '') : '';
+      if (assayType.trim()) assay.row.assayType ??= assayType;
+      // A blank cell coerces to 0 and fails the positivity check with any other non-ID.
+      const pmid = pmidIdx >= 0 ? Number(cell[pmidIdx] ?? '') : 0;
+      if (Number.isSafeInteger(pmid) && pmid > 0) assay.pmids.add(pmid);
 
       // Collect activity value if present — omit name/unit when genuinely unknown.
       // Empty cells in PubChem's table arrive as "" (not null); Number("") is 0, which
@@ -2309,36 +2368,84 @@ export class PubChemClient {
 
   // ── Entity Summaries ────────────────────────────────────────────
 
+  /** The records of one summary answer, `{ <kind>Summaries: { <kind>Summary: [...] } }`, read
+   * inside the attempt like {@link fetchPropertyRows}: a 2xx holding no such list, or an assay
+   * record naming no AID to match it by, fails as an unreadable body, never as "no record". */
+  private fetchSummaryRecords(
+    kind: 'Assay' | 'Gene' | 'Protein' | 'Taxonomy',
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Record<string, unknown>[]> {
+    return this.fetchResponse(
+      `${this.pugBase}${path}/summary/JSON`,
+      { signal },
+      async (response) => {
+        const data = JSON.parse(await response.text()) as Record<
+          string,
+          Record<string, unknown> | undefined
+        >;
+        const records: unknown = data[`${kind}Summaries`]?.[`${kind}Summary`];
+        if (
+          !Array.isArray(records) ||
+          !records.every(
+            (record) =>
+              typeof record === 'object' &&
+              record !== null &&
+              (kind !== 'Assay' || typeof record.AID === 'number'),
+          )
+        ) {
+          throw new Error('the response holds no summary list');
+        }
+        return records;
+      },
+    );
+  }
+
+  /** The summary record of each AID PubChem has a live assay for, from one request over the batch
+   * (#120), keyed by AID. PubChem leaves an AID with no live assay (revoked, or never issued) out
+   * of a 200 without a marker, and answers a batch of only such AIDs with 404
+   * {@link NO_LIVE_AIDS_FAULT}: either way that AID has no entry, and {@link getAssayStatus} tells
+   * the two apart. Any other failure is the batch's, since it cannot be pinned to one AID. Each
+   * AID is sent once; no AIDs, no request. A record's `Target` list comes in an order that varies
+   * between identical requests. */
+  async getAssaySummariesByAid(
+    aids: number[],
+    signal?: AbortSignal,
+  ): Promise<Map<number, Record<string, unknown>>> {
+    const sent = new Set(aids);
+    if (sent.size === 0) return new Map();
+    const path = `/assay/aid/${[...sent].join(',')}`;
+    let records: Record<string, unknown>[];
+    try {
+      records = await this.fetchSummaryRecords('Assay', path, signal);
+    } catch (error) {
+      if (isNotFound(error) && faultOf(error)?.includes(NO_LIVE_AIDS_FAULT)) return new Map();
+      throw error;
+    }
+    return new Map(
+      records
+        .map((record) => [record.AID as number, record] as const)
+        .filter(([aid]) => sent.has(aid)),
+    );
+  }
+
+  /** The summary record of one gene, protein, or taxon; null when PubChem has none. */
   async getEntitySummary(
-    entityType: string,
+    entityType: 'gene' | 'protein' | 'taxonomy',
     identifier: string | number,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown> | null> {
-    const pathMap: Record<string, string> = {
-      assay: `/assay/aid/${identifier}/summary/JSON`,
-      gene: `/gene/geneid/${identifier}/summary/JSON`,
-      protein: `/protein/accession/${encodeURIComponent(String(identifier))}/summary/JSON`,
-      taxonomy: `/taxonomy/taxid/${identifier}/summary/JSON`,
-    };
-
-    const path = pathMap[entityType];
-    if (!path) throw new Error(`Unknown entity type: ${entityType}`);
-
+    const [kind, route] = (
+      {
+        gene: ['Gene', 'gene/geneid'],
+        protein: ['Protein', 'protein/accession'],
+        taxonomy: ['Taxonomy', 'taxonomy/taxid'],
+      } as const
+    )[entityType];
     try {
-      const data = await this.fetchJson<Record<string, unknown>>(`${this.pugBase}${path}`, {
-        signal,
-      });
-
-      // Response shape: { XxxSummaries: { XxxSummary: [{...}] } }
-      const summariesKey = Object.keys(data).find((k) => k.endsWith('Summaries'));
-      if (!summariesKey) return null;
-
-      const summaries = data[summariesKey] as Record<string, unknown>;
-      const summaryKey = Object.keys(summaries).find((k) => k.endsWith('Summary'));
-      if (!summaryKey) return null;
-
-      const arr = summaries[summaryKey] as Record<string, unknown>[];
-      return arr[0] ?? null;
+      const path = `/${route}/${encodeURIComponent(String(identifier))}`;
+      const [record] = await this.fetchSummaryRecords(kind, path, signal);
+      return record ?? null;
     } catch (error) {
       if (isNotFound(error)) return null;
       // PubChem returns HTTP 400 (not 404) for nonexistent entity IDs in some endpoints
@@ -2804,23 +2911,17 @@ export class PubChemClient {
 
   // ── 3D Structure ────────────────────────────────────────────────
 
-  /** Fetch the default 3D conformer as raw V2000 SDF text. Throws a typed not-found on a 404,
-   * which PubChem returns with the same fault both when the compound has no computed 3D
-   * coordinates (large molecules, mixtures, undefined salts) and when the CID has no record.
-   * The recovery hint comes from the `no_3d_structure` entry the calling tool declares. */
-  async getSdf3d(cid: number, signal?: AbortSignal): Promise<string> {
+  /** Fetch the default 3D conformer as raw V2000 SDF text. Null on a 404, which PubChem returns
+   * with the same fault both when the compound has no computed 3D coordinates (large molecules,
+   * mixtures, undefined salts) and when the CID has no record. */
+  async getSdf3d(cid: number, signal?: AbortSignal): Promise<string | null> {
     try {
       return await this.fetchText(
         `${this.pugBase}/compound/cid/${cid}/record/SDF?record_type=3d`,
         signal,
       );
     } catch (error) {
-      if (isNotFound(error)) {
-        throw notFound(`No 3D conformer available for CID ${cid}.`, {
-          cid,
-          reason: 'no_3d_structure',
-        });
-      }
+      if (isNotFound(error)) return null;
       throw error;
     }
   }

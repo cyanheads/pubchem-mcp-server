@@ -108,7 +108,7 @@ const ghsSchema = z
             decoded: z
               .boolean()
               .describe(
-                'Whether "statement" carries the standard text. False for codes needing label-specific fill text the depositor must supply (disposal method, firefighting agent, first-aid reference) and for codes outside the decoder table; the code itself is still authoritative.',
+                'Whether "statement" carries the standard text. False for codes needing label-specific fill text the depositor must supply (disposal method, firefighting agent, first-aid reference), for codes outside the decoder table, and for a combined code (e.g. "P370+P378") holding any such code; the code itself is still authoritative.',
               ),
           })
           .describe('GHS precautionary statement entry.'),

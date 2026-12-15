@@ -31,9 +31,9 @@ const MAX_IDENTIFIERS_PER_CALL = 10;
 /** Malformed pieces an `invalid_identifier` message names; the rest are counted. */
 const NAMED_INVALID_PIECES = 10;
 
-/** Assay targets kept per summary. Kinase panels list hundreds (AID 1982: 314), which would
- * swamp a 10-assay batch; `targetCount` carries the full number. */
-const MAX_ASSAY_TARGETS = 25;
+/** Assay targets returned per summary and page. Kinase panels list hundreds (AID 1982: 314),
+ * which would swamp a 10-assay batch. */
+const TARGET_PAGE_SIZE = 25;
 
 /** What each entityType's identifier is, as notices and errors name it. */
 const ID_FORMS: Record<EntityType, string> = {
@@ -114,12 +114,14 @@ const entitySummaryDataSchema = z.object({
     )
     .optional()
     .describe(
-      `Assay targets, the first ${MAX_ASSAY_TARGETS} PubChem lists (assay summaries); targetCount gives the full number.`,
+      `One page of the assay's targets (assay summaries): up to ${TARGET_PAGE_SIZE}, sorted by accession, then name, entries missing a value last, starting at targetOffset. Empty when targetOffset is past the assay's last target. Omitted when PubChem lists no target with an accession or a name.`,
     ),
   targetCount: z
     .number()
     .optional()
-    .describe('Number of targets PubChem lists for the assay (assay summaries).'),
+    .describe(
+      `Number of targets PubChem lists for the assay, across all pages (assay summaries). Read a longer list than targets holds ${TARGET_PAGE_SIZE} at a time with targetOffset. An entry PubChem gives neither an accession nor a name is counted here and left out of targets.`,
+    ),
   numCompounds: z
     .number()
     .optional()
@@ -204,6 +206,14 @@ export const getSummary = tool('pubchem_get_summary', {
       .describe(
         `Entity identifiers. A comma-joined string is split into one identifier per piece, with whitespace trimmed. The per-call cap is ${MAX_IDENTIFIERS_PER_CALL} pieces: the first ${MAX_IDENTIFIERS_PER_CALL} are looked up, and any past that are returned in unprocessed, in input order, and reported in cappedInputs. More than ${INPUT_CEILING} pieces in all fails the call. ID form depends on entityType:\n- assay: AID, a positive integer, e.g. ["1000"]\n- gene: NCBI Gene ID, a positive integer, e.g. ["1956"]\n- protein: UniProt accession, e.g. ["P00533"]\n- taxonomy: NCBI Taxonomy ID, a positive integer, e.g. ["9606"]\nFor assay, gene, and taxonomy, a piece that is not a positive integer up to ${MAX_INT32} written in digits is marked invalid and not looked up.`,
       ),
+    targetOffset: z
+      .number()
+      .int()
+      .min(0)
+      .default(0)
+      .describe(
+        `Zero-based index of the first target to return within each assay's target list, which is sorted by accession, then name, and read ${TARGET_PAGE_SIZE} at a time. The same offset is applied to every assay in the call. Pass the targetOffset the notice names for an assay to read its following page. Has no effect on gene, protein, and taxonomy summaries. Default: 0.`,
+      ),
   }),
   output: z.object({
     entityType: z.string().describe('Entity type queried.'),
@@ -218,8 +228,9 @@ export const getSummary = tool('pubchem_get_summary', {
       ),
   }),
   // Agent-facing context — requested/found counts, a notice when any identifier missed or was
-  // invalid, and the per-call cap disclosure when pieces were left unprocessed. Reaches
-  // structuredContent and content[]; keys disjoint from output.
+  // invalid or any assay's targets end before or run past this page, and the per-call cap
+  // disclosure when pieces were left unprocessed. Reaches structuredContent and content[]; keys
+  // disjoint from output.
   enrichment: {
     requestedCount: z
       .number()
@@ -228,7 +239,9 @@ export const getSummary = tool('pubchem_get_summary', {
     notice: z
       .string()
       .optional()
-      .describe('Recovery guidance when identifiers were invalid or not found.'),
+      .describe(
+        "Recovery guidance when identifiers were invalid or not found, when an assay has targets past this page, with the targetOffset that continues it, or when targetOffset is past an assay's last target.",
+      ),
     cappedInputs: cappedInputsField,
   },
   enrichmentTrailer: {
@@ -252,7 +265,7 @@ export const getSummary = tool('pubchem_get_summary', {
 
   async handler(input, ctx) {
     const client = getPubChemClient();
-    const { entityType } = input;
+    const { entityType, targetOffset } = input;
 
     const pieces = splitIdentifiers(entityType, input.identifiers);
     // The schema bounds array entries, not the pieces one entry splits into.
@@ -278,16 +291,14 @@ export const getSummary = tool('pubchem_get_summary', {
     const served = split.served;
     const unprocessed = split.unprocessed.map((p) => String(p.id));
 
-    const looked = await Promise.all(
-      served.map(async (piece): Promise<SummaryRow> => {
-        if (!piece.valid) return { identifier: piece.id, found: false, invalid: true };
-        const raw = await client.getEntitySummary(entityType, piece.id, ctx.signal);
-        if (!raw) return { identifier: piece.id, found: false };
-
-        const data = extractSummary(entityType, raw);
-        return { identifier: piece.id, found: true, data };
-      }),
-    );
+    const records = await readSummaryRecords(client, entityType, served, ctx.signal);
+    const looked = served.map((piece): SummaryRow => {
+      if (!piece.valid) return { identifier: piece.id, found: false, invalid: true };
+      const raw = records.get(piece.id);
+      if (!raw) return { identifier: piece.id, found: false };
+      const data = extractSummary(entityType, raw, targetOffset);
+      return { identifier: piece.id, found: true, data };
+    });
     const statuses: AssayStatuses =
       entityType === 'assay'
         ? await readMissingAssayStatuses(client, looked, ctx.signal)
@@ -355,6 +366,7 @@ export const getSummary = tool('pubchem_get_summary', {
         `PubChem's record status could not be read for ${unread.map((aid) => `AID ${aid}`).join(', ')}, so ${unread.length === 1 ? 'it' : 'they'} may be revoked rather than never issued.`,
       );
     }
+    if (entityType === 'assay') noticeParts.push(...targetPageNotes(records, targetOffset));
     // notice() is last-wins: every part goes out in one call.
     if (noticeParts.length > 0) ctx.enrich.notice(noticeParts.join(' '));
 
@@ -401,12 +413,17 @@ export const getSummary = tool('pubchem_get_summary', {
           continue;
         }
         if (key === 'targets' && data.targets) {
+          const { targets, targetCount } = data;
+          const share =
+            targetCount !== undefined && targets.length < targetCount
+              ? ` (${targetShare(targets.length, targetCount)})`
+              : '';
           // Objects, not strings — each renders as accession and name, pipe-separated like synonyms.
-          const items = data.targets.map(
+          const items = targets.map(
             (t) =>
               `${t.accession === undefined ? 'accession not available' : literalData(t.accession)} — ${t.name === undefined ? 'name not available' : literalData(t.name)}`,
           );
-          lines.push(`${label} ${items.join(' | ')}`);
+          lines.push(`  Targets${share}: ${items.join(' | ') || 'none at this targetOffset'}`);
           continue;
         }
         if (Array.isArray(value)) {
@@ -439,7 +456,32 @@ export const getSummary = tool('pubchem_get_summary', {
   },
 });
 
-// ── Record status of missing assays ─────────────────────────────────
+// ── Upstream reads ──────────────────────────────────────────────────
+
+/** PubChem's summary record of each valid identifier it has one for, by canonical ID: a call's
+ * assays in one request, every other type one request per identifier. A repeated identifier is
+ * sent once. */
+async function readSummaryRecords(
+  client: PubChemClient,
+  entityType: EntityType,
+  pieces: Piece[],
+  signal: AbortSignal,
+): Promise<Map<string | number, Record<string, unknown>>> {
+  const ids = [...new Set(pieces.flatMap((p) => (p.valid ? [p.id] : [])))];
+  if (entityType === 'assay') {
+    return client.getAssaySummariesByAid(
+      ids.filter((id) => typeof id === 'number'),
+      signal,
+    );
+  }
+  const read = await Promise.all(
+    ids.map(async (id) => {
+      const record = await client.getEntitySummary(entityType, id, signal);
+      return record ? [[id, record] as const] : [];
+    }),
+  );
+  return new Map(read.flat());
+}
 
 /** Per missing AID: PubChem's record status and title; null when PubChem has no record of the
  * AID; undefined when the read failed. */
@@ -542,6 +584,65 @@ function toTarget(v: unknown): AssayTarget | undefined {
   return accession === undefined && name === undefined ? undefined : target;
 }
 
+/** Ascending by UTF-16 code unit, the same in every locale; a missing value after every other. */
+function compareValues(a: string | undefined, b: string | undefined): number {
+  if (a === b) return 0;
+  if (a === undefined) return 1;
+  if (b === undefined) return -1;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * One page of an assay's `Target` list, sorted by accession, then name. PubChem orders the list
+ * differently between identical requests, so pages cut from it as served would skip and repeat
+ * targets. An entry with neither value sorts after every other, so dropping those before the cut
+ * moves no position. Undefined when no entry has either.
+ */
+function toTargetPage(listed: unknown[], offset: number): AssayTarget[] | undefined {
+  const targets = listed
+    .map(toTarget)
+    .filter((t) => t !== undefined)
+    .sort((a, b) => compareValues(a.accession, b.accession) || compareValues(a.name, b.name));
+  return targets.length > 0 ? targets.slice(offset, offset + TARGET_PAGE_SIZE) : undefined;
+}
+
+/** How much of an assay's target list a page holds, as the notice and the `Targets` line put it. */
+function targetShare(shown: number, total: number): string {
+  return `${shown} of ${total} targets`;
+}
+
+/**
+ * Notice sentences for the assays whose targets continue past the page at `offset`, each with the
+ * targetOffset that continues it, and for those whose last target is before it. The list ends at
+ * its last entry with an accession or a name: a page past that one would hold nothing.
+ */
+function targetPageNotes(
+  records: Map<string | number, Record<string, unknown>>,
+  offset: number,
+): string[] {
+  const cut: string[] = [];
+  const passed: string[] = [];
+  const next = offset + TARGET_PAGE_SIZE;
+  for (const [aid, { Target }] of records) {
+    if (!Array.isArray(Target)) continue;
+    const end = Target.filter((t) => toTarget(t) !== undefined).length;
+    if (next < end) {
+      const share = targetShare(TARGET_PAGE_SIZE, Target.length);
+      cut.push(`AID ${aid} (${share} on this page; pass targetOffset=${next} to continue)`);
+    } else if (end > 0 && offset >= end) {
+      passed.push(`AID ${aid} (${end} ${end === 1 ? 'target' : 'targets'})`);
+    }
+  }
+  return [
+    ...(cut.length > 0 ? [`More targets remain: ${cut.join(', ')}.`] : []),
+    ...(passed.length > 0
+      ? [
+          `targetOffset ${offset} is past the last target of ${passed.join(', ')}; a lower targetOffset returns those targets.`,
+        ]
+      : []),
+  ];
+}
+
 /** PubChem's `{ Year, Month, Day }` date object as `YYYY-MM-DD`; undefined when any part is missing. */
 function toIsoDate(v: unknown): string | undefined {
   if (typeof v !== 'object' || v === null) return;
@@ -560,7 +661,11 @@ function put<K extends keyof EntitySummaryData>(
   if (value !== undefined) target[key] = value;
 }
 
-function extractSummary(entityType: EntityType, raw: Record<string, unknown>): EntitySummaryData {
+function extractSummary(
+  entityType: EntityType,
+  raw: Record<string, unknown>,
+  targetOffset: number,
+): EntitySummaryData {
   const data: EntitySummaryData = {};
   switch (entityType) {
     case 'assay':
@@ -574,8 +679,7 @@ function extractSummary(entityType: EntityType, raw: Record<string, unknown>): E
       put(data, 'numActive', toNum(raw.SIDCountActive));
       put(data, 'method', toStr(raw.Method));
       if (Array.isArray(raw.Target)) {
-        const targets = raw.Target.map(toTarget).filter((t) => t !== undefined);
-        put(data, 'targets', targets.length > 0 ? targets.slice(0, MAX_ASSAY_TARGETS) : undefined);
+        put(data, 'targets', toTargetPage(raw.Target, targetOffset));
         put(data, 'targetCount', raw.Target.length);
       }
       put(data, 'numCompounds', toNum(raw.CIDCountAll));

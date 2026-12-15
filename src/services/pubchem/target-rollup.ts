@@ -34,8 +34,7 @@ const isPotency = ({ name }: ActivityValue): boolean =>
 
 /** The identifier a target is named by — one `pubchem_get_bioactivity` filters on. */
 export type TargetIdentifier =
-  | { kind: 'gene'; geneId: number }
-  | { kind: 'accession'; accession: string };
+  { kind: 'gene'; geneId: number } | { kind: 'accession'; accession: string };
 
 /** An activity value with the AID that reported it. */
 interface AssayValue {
@@ -69,8 +68,8 @@ export const identifierLabel = (id: TargetIdentifier): string =>
 const OUTCOME_ORDER = ['Inactive', 'Inconclusive', 'Unspecified'];
 
 interface Tally {
-  /** Per accession, the assays whose first row recorded for this target names it, to pick a
-   * multi-gene group's name. */
+  /** Per accession, the assays recorded with it for this target, to pick a multi-gene group's
+   * name. An assay is recorded with the first accession its rows for the target name. */
   accessionAssays: Map<string, number>;
   aids: Set<number>;
   best?: AssayValue;
@@ -184,9 +183,9 @@ const compareLabels = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 
  * The identifier a target is named by. A group with one Gene ID is that gene: its accessions
  * are the gene's products. A group joining several Gene IDs — strain genes deposited against
  * one multi-species accession, or a gene and its readthrough — is named by an accession, so no
- * one gene's name stands for the rest: the accession most often on the row an assay was first
- * recorded from for this target (later rows of the same AID, and rows naming no accession,
- * count for none), ties to the lowest accession.
+ * one gene's name stands for the rest: the accession the most assays are recorded with for this
+ * target (an assay whose rows for it name no accession counts for none), ties to the lowest
+ * accession.
  */
 function representative({ target, accessionAssays }: Tally): TargetIdentifier {
   if (target.kind === 'single') return target.identifier;

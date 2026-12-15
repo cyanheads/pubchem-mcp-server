@@ -28,7 +28,7 @@ export const assayResource = resource('pubchem://assay/{aid}', {
 
   async handler(params, ctx) {
     const client = getPubChemClient();
-    const summary = await client.getEntitySummary('assay', params.aid, ctx.signal);
+    const summary = (await client.getAssaySummariesByAid([params.aid], ctx.signal)).get(params.aid);
     if (!summary) {
       // PUG REST answers a revoked AID as it answers one never issued; PUG View still lists a
       // revoked record's status and title. One side lookup, on this path only.

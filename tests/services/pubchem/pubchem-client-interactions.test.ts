@@ -1404,12 +1404,10 @@ describe('PubChemClient 3D structure (#15)', () => {
     expect(await client.getSdf3d(2244)).toBe('SDF-BODY');
   });
 
-  it('getSdf3d throws a typed no_3d_structure not-found on 404', async () => {
+  it('getSdf3d returns null on 404, for the calling tool to report', async () => {
     fetchMock.mockResolvedValueOnce(textResponse('Not Found', 404));
     const client = new PubChemClient();
-    await expect(client.getSdf3d(1)).rejects.toMatchObject({
-      data: { reason: 'no_3d_structure' },
-    });
+    await expect(client.getSdf3d(1)).resolves.toBeNull();
   });
 
   it('getSdf3d retries once on 5xx then returns the SDF — fetchText shares the resilient core (#16)', async () => {

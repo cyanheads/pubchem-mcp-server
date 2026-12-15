@@ -10,6 +10,7 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { parseSdfV2000 } from '@/services/pubchem/sdf-parser.js';
 import { MAX_CID } from '@/services/pubchem/types.js';
+import { unlessFailed } from '@/services/pubchem/unless-failed.js';
 import { clipEcho, fencedData, literalData } from './untrusted-text.js';
 
 /**
@@ -27,7 +28,7 @@ const CONFORMER_ID = /^[0-9a-f]{16}$/i;
 export const getCompound3dStructure = tool('pubchem_get_compound_3d_structure', {
   title: 'Get Compound 3D Structure',
   description:
-    'Get one 3D conformer of a compound — atomic coordinates and bonds — for one CID: its default conformer, or the one conformerId names. format="json" (default) returns atoms and bonds parsed into structured fields; format="sdf" returns the raw V2000 SDF text for passthrough to docking, rendering, or conformer tools. Optionally lists the compound\'s other conformer IDs, each one a value for conformerId. Not every compound has computed 3D coordinates (large molecules, mixtures, and some salts do not).',
+    'Get one 3D conformer of a compound — atomic coordinates and bonds — for one CID: its default conformer, or the one conformerId names. format="json" (default) returns atoms and bonds parsed into structured fields; format="sdf" returns the raw V2000 SDF text for passthrough to docking, rendering, or conformer tools. Optionally lists the compound\'s other conformer IDs, each one a value for conformerId. Not every compound has computed 3D coordinates (large molecules, mixtures, and some salts do not); the no_3d_structure error then carries parentCid, the CID PubChem treats as the compound\'s parent, when it has one.',
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -175,9 +176,6 @@ export const getCompound3dStructure = tool('pubchem_get_compound_3d_structure', 
     {
       reason: 'no_3d_structure',
       code: JsonRpcErrorCode.NotFound,
-      // Raised by PubChemClient.getSdf3d, which distinguishes "no 3D record" from a
-      // transport failure while reading the SDF body.
-      thrownBy: 'service',
       when: "PubChem returned 404 for the CID's 3D record, its answer both when the compound has no computed 3D conformer (common for very large molecules, mixtures, and undefined salts) and when no compound has the CID",
       recovery:
         'Use pubchem_get_compound_image for the 2D structure; if the CID itself may be wrong, verify it with pubchem_search_compounds.',
@@ -229,11 +227,38 @@ export const getCompound3dStructure = tool('pubchem_get_compound_3d_structure', 
       }
     }
 
-    // getSdf3d throws a typed no_3d_structure not-found when PubChem has no 3D record;
-    // getConformerSdf a typed conformer_not_found when it holds none under the requested ID.
+    // getConformerSdf throws a typed conformer_not_found when PubChem holds no record under the
+    // requested ID; getSdf3d returns null when it holds no 3D record for the CID.
     const sdf = conformerId
       ? await client.getConformerSdf(conformerId, ctx.signal)
       : await client.getSdf3d(input.cid, ctx.signal);
+    if (sdf === null) {
+      const message = `No 3D conformer available for CID ${input.cid}.`;
+      // A salt or mixture often has no conformer while the compound PubChem treats as its parent
+      // has one. One best-effort side lookup, on this path only: null is no parent, undefined a
+      // lookup PubChem failed.
+      const parentCid = await unlessFailed(client.getParentCid(input.cid, ctx.signal));
+      if (parentCid) {
+        throw ctx.fail(
+          'no_3d_structure',
+          `${message} Its parent compound in PubChem is CID ${parentCid}, a different record.`,
+          {
+            cid: input.cid,
+            parentCid,
+            recovery: {
+              hint: `CID ${parentCid} may have a 3D conformer: call again with cid ${parentCid} if that compound serves the purpose. For CID ${input.cid} itself, pubchem_get_compound_image draws the 2D structure.`,
+            },
+          },
+        );
+      }
+      throw ctx.fail(
+        'no_3d_structure',
+        parentCid === null
+          ? message
+          : `${message} PubChem did not return whether it has a parent compound.`,
+        { cid: input.cid },
+      );
+    }
     const parsed = parseSdfV2000(sdf);
 
     const out: {

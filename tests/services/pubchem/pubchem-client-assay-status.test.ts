@@ -207,7 +207,7 @@ describe('PubChemClient.getAssayStatus (#106)', () => {
     const signal = new AbortController().signal;
 
     const call = track(
-      client.getEntitySummary('assay', 369, signal).then(() => client.getAssayStatus(369, signal)),
+      client.getAssaySummariesByAid([369], signal).then(() => client.getAssayStatus(369, signal)),
     );
     await vi.advanceTimersByTimeAsync(49_990);
     expect(call.settled).toBe(false);

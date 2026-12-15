@@ -5,10 +5,18 @@
 
 import { JsonRpcErrorCode, notFound } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompound3dStructure } from '@/mcp-server/tools/definitions/get-compound-3d-structure.tool.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
+import { hangUntilAborted, settle, track } from '../../../helpers/fake-timer-fetch.js';
 import { readFixture } from '../../../helpers/fixtures.js';
+import {
+  answerParent,
+  NO_PARENT,
+  parentLookupCid,
+  parentRecord,
+  parentRequests,
+} from '../../../helpers/pubchem-parent.js';
 import {
   asReadBack,
   formatBlock,
@@ -20,6 +28,7 @@ const mockClient = {
   getSdf3d: vi.fn(),
   getConformerIds: vi.fn(),
   getConformerSdf: vi.fn(),
+  getParentCid: vi.fn(),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -96,18 +105,17 @@ describe('getCompound3dStructure handler', () => {
     expect(result.alternateConformerIds).toEqual(['B', 'C']);
   });
 
-  it('propagates a not-found thrown by the service', async () => {
-    mockClient.getSdf3d.mockRejectedValueOnce(new Error('No 3D conformer available for CID 1.'));
+  it('propagates a failure thrown by the service', async () => {
+    mockClient.getSdf3d.mockRejectedValueOnce(new Error('PubChem returned HTTP 503.'));
     const ctx = createMockContext({ errors: getCompound3dStructure.errors });
     const input = getCompound3dStructure.input.parse({ cid: 1 });
 
-    await expect(getCompound3dStructure.handler(input, ctx)).rejects.toThrow('No 3D conformer');
+    await expect(getCompound3dStructure.handler(input, ctx)).rejects.toThrow('HTTP 503');
   });
 
   it('fills the declared no_3d_structure recovery hint onto the error envelope', async () => {
-    mockClient.getSdf3d.mockRejectedValueOnce(
-      notFound('No 3D conformer available for CID 1.', { cid: 1, reason: 'no_3d_structure' }),
-    );
+    mockClient.getSdf3d.mockResolvedValueOnce(null);
+    mockClient.getParentCid.mockResolvedValueOnce(null);
 
     const result = await runToolContract(getCompound3dStructure, { cid: 1 });
 
@@ -119,6 +127,184 @@ describe('getCompound3dStructure handler', () => {
     expect(error.data?.reason).toBe('no_3d_structure');
     expect(error.data?.recovery?.hint).toContain('pubchem_get_compound_image');
     expect(error.data?.recovery?.hint).toContain('pubchem_search_compounds');
+  });
+});
+
+const NO_3D_HINT =
+  'Use pubchem_get_compound_image for the 2D structure; if the CID itself may be wrong, verify it with pubchem_search_compounds.';
+
+/** PubChem's 404 for a 3D record, the same for a compound with no conformer and for a CID it has no
+ * record of. */
+const NO_3D_RECORD =
+  'Status: 404\nCode: PUGREST.NotFound\nMessage: No records found for the given CID(s)\n';
+
+// The handler over the real client and a stubbed fetch, so each answer PubChem gives runs through
+// the client's own 404 reading and its parent lookup (#128).
+describe('getCompound3dStructure names PubChem’s parent when a compound has no conformer (#128)', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  /** Answers a 3D record request with `sdf`, or PubChem's 404 without one, and a parent lookup
+   * with `parent`. Any other request rejects. */
+  const serve = (parent: typeof fetch, sdf?: string) =>
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (/^\/rest\/pug\/compound\/cid\/\d+\/record\/SDF$/.test(url.pathname)) {
+        return sdf === undefined ? new Response(NO_3D_RECORD, { status: 404 }) : new Response(sdf);
+      }
+      if (parentLookupCid(input) !== undefined) return parent(input, init);
+      throw new Error(`unmocked fetch: ${url}`);
+    });
+
+  const errorOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    (
+      result.structuredContent as {
+        error: { code: number; message: string; data?: Record<string, unknown> };
+      }
+    ).error;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    const { PubChemClient } = await vi.importActual<
+      typeof import('@/services/pubchem/pubchem-client.js')
+    >('@/services/pubchem/pubchem-client.js');
+    const client = new PubChemClient();
+    mockClient.getSdf3d.mockImplementation((cid, signal) => client.getSdf3d(cid, signal));
+    mockClient.getConformerSdf.mockImplementation((id, signal) =>
+      client.getConformerSdf(id, signal),
+    );
+    mockClient.getParentCid.mockImplementation((cid, signal) => client.getParentCid(cid, signal));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['a salt PubChem records no parent for (NaCl)', 5234, NO_PARENT],
+    [
+      'a CID PubChem has no record of',
+      1234567890,
+      { Fault: { Code: 'PUGVIEW.NotFound', Message: 'No record found' } },
+    ],
+  ])('reports no more than the missing conformer for %s', async (_label, cid, fault) => {
+    serve(async () => Response.json(fault, { status: 404 }));
+
+    const result = await settle(runToolContract(getCompound3dStructure, { cid }));
+
+    expect(result.isError).toBe(true);
+    const { data, ...error } = errorOf(result);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      message: `No 3D conformer available for CID ${cid}.`,
+    });
+    const { requestId: _requestId, ...rest } = data!;
+    expect(rest).toEqual({ cid, reason: 'no_3d_structure', recovery: { hint: NO_3D_HINT } });
+  });
+
+  it('carries parentCid 4091 for CID 14219, hinting that it may have a conformer, on both surfaces', async () => {
+    serve(async (input) => answerParent(input, { 14219: 'CID 4091 (Metformin)' })!);
+
+    const result = await settle(runToolContract(getCompound3dStructure, { cid: 14219 }));
+
+    expect(result.isError).toBe(true);
+    const error = errorOf(result);
+    expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+    expect(error.message).toBe(
+      'No 3D conformer available for CID 14219. Its parent compound in PubChem is CID 4091, a different record.',
+    );
+    expect(error.data).toMatchObject({
+      cid: 14219,
+      parentCid: 4091,
+      reason: 'no_3d_structure',
+      recovery: {
+        hint: 'CID 4091 may have a 3D conformer: call again with cid 4091 if that compound serves the purpose. For CID 14219 itself, pubchem_get_compound_image draws the 2D structure.',
+      },
+    });
+    const text = readCommonMark(
+      result.content.map((block) => (block as { text: string }).text).join('\n\n'),
+    );
+    expect(text).toContain('Its parent compound in PubChem is CID 4091, a different record.');
+    expect(text).toContain('CID 4091 may have a 3D conformer');
+    expect(parentRequests(fetchMock.mock.calls)).toEqual([14219]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[string, typeof fetch]>([
+    ['a 503', async () => new Response('busy', { status: 503 })],
+    ['a lookup PubChem never answers', hangUntilAborted],
+    [
+      'a heading with no readable CID',
+      async (input) => Response.json(parentRecord(parentLookupCid(input)!, 'Metformin')),
+    ],
+  ])('keeps the hint and says the parent could not be read after %s', async (_label, parent) => {
+    serve(parent);
+
+    const result = await settle(runToolContract(getCompound3dStructure, { cid: 14219 }));
+
+    const error = errorOf(result);
+    expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+    expect(error.message).toBe(
+      'No 3D conformer available for CID 14219. PubChem did not return whether it has a parent compound.',
+    );
+    expect(error.data).toMatchObject({
+      reason: 'no_3d_structure',
+      recovery: { hint: NO_3D_HINT },
+    });
+    expect(error.data).not.toHaveProperty('parentCid');
+    expect(parentRequests(fetchMock.mock.calls)).toEqual([14219]);
+  });
+
+  it('ends the call as cancelled when the caller cancels during the parent lookup', async () => {
+    serve(hangUntilAborted);
+    const controller = new AbortController();
+
+    const call = track(
+      runToolContract(
+        getCompound3dStructure,
+        { cid: 14219 },
+        { context: { signal: controller.signal } },
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(parentRequests(fetchMock.mock.calls)).toEqual([14219]);
+    controller.abort('caller went away');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(errorOf(call.value!).code).toBe(JsonRpcErrorCode.RequestCancelled);
+  });
+
+  it('hands the parent lookup the call’s own signal', async () => {
+    serve(async (input) => answerParent(input)!);
+    const ctx = createMockContext({ errors: getCompound3dStructure.errors });
+
+    const input = getCompound3dStructure.input.parse({ cid: 5234 });
+    await settle(
+      Promise.resolve(getCompound3dStructure.handler(input, ctx)).catch(() => undefined),
+    );
+
+    // Identity, not toHaveBeenCalledWith: two AbortSignals compare deep-equal.
+    expect(mockClient.getParentCid.mock.calls[0]?.[1]).toBe(ctx.signal);
+  });
+
+  it('looks up no parent for a compound that has a conformer', async () => {
+    serve(async () => Response.json(NO_PARENT, { status: 404 }), SDF);
+
+    const result = await settle(runToolContract(getCompound3dStructure, { cid: 2244 }));
+
+    expect(result.isError).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks up no parent when the 3D request itself fails', async () => {
+    fetchMock.mockResolvedValue(new Response('busy', { status: 503 }));
+
+    const result = await settle(runToolContract(getCompound3dStructure, { cid: 14219 }));
+
+    expect(errorOf(result).code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(parentRequests(fetchMock.mock.calls)).toEqual([]);
   });
 });
 

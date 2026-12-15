@@ -15,7 +15,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
 import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
-import { readFixture } from '../../../helpers/fixtures.js';
+import { hangUntilAborted, track } from '../../../helpers/fake-timer-fetch.js';
+import { readFixture, readJsonFixture } from '../../../helpers/fixtures.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -162,21 +163,30 @@ afterEach(() => {
 
 describe('pubchem_get_summary comma-joined identifiers (#66)', () => {
   it.each([
-    ['assay', '1000,1001', [1000, 1001]],
-    ['gene', '1956,2064', [1956, 2064]],
-    ['taxonomy', '9606,10090', [9606, 10090]],
+    ['assay', '1000,1001', [1000, 1001], ['/rest/pug/assay/aid/1000,1001/summary/JSON']],
+    [
+      'gene',
+      '1956,2064',
+      [1956, 2064],
+      ['/rest/pug/gene/geneid/1956/summary/JSON', '/rest/pug/gene/geneid/2064/summary/JSON'],
+    ],
+    [
+      'taxonomy',
+      '9606,10090',
+      [9606, 10090],
+      ['/rest/pug/taxonomy/taxid/9606/summary/JSON', '/rest/pug/taxonomy/taxid/10090/summary/JSON'],
+    ],
   ] as const)(
     '%s ["%s"] → one found row per piece, requestedCount 2',
-    async (entityType, joined, ids) => {
+    async (entityType, joined, ids, paths) => {
       fetchMock.mockImplementation(pubchemSummaries);
 
       const result = await runToolContract(getSummary, { entityType, identifiers: [joined] });
 
       expect(rowsOf(result)).toEqual(ids.map((identifier) => ({ identifier, found: true })));
       expect(result.structuredContent).toMatchObject({ requestedCount: 2, foundCount: 2 });
-      // One request per piece, none carrying the list separator.
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      for (const url of requestedUrls()) expect(url).not.toMatch(/,|%2C/i);
+      // The call's assays share one request; every other type sends one per piece.
+      expect(requestedPaths()).toEqual(paths);
       const text = textOf(result);
       for (const id of ids) expect(text).toContain(`**Identifier found:** ${id}\n`);
     },
@@ -514,14 +524,12 @@ describe('pubchem_get_summary over-cap split (#66 with the per-call cap of 10)',
       unprocessed: ['2010', '2011', '2012'],
       requestedCount: 13,
     });
-    // One summary request per served piece; none of the 10 AIDs is found, so each also gets its
+    // One summary request for the 10 served pieces; none of them is found, so each also gets its
     // one status read, and the 3 unprocessed pieces get neither.
-    const paths = requestedPaths();
-    expect(paths.filter((p) => p.endsWith('/summary/JSON'))).toHaveLength(10);
-    expect(paths.filter((p) => p.startsWith('/rest/pug_view/'))).toEqual(
-      pieces.slice(0, 10).map((aid) => `/rest/pug_view/data/bioassay/${aid}/JSON`),
-    );
-    expect(paths).toHaveLength(20);
+    expect(requestedPaths()).toEqual([
+      `/rest/pug/assay/aid/${pieces.slice(0, 10).join(',')}/summary/JSON`,
+      ...pieces.slice(0, 10).map((aid) => `/rest/pug_view/data/bioassay/${aid}/JSON`),
+    ]);
     // The cap is disclosed once, in cappedInputs (#70), in the wording every capped tool uses.
     expect(result.structuredContent).toMatchObject({
       cappedInputs: [{ input: 'identifiers', requested: 13, served: 10, unprocessed: 3 }],
@@ -701,13 +709,6 @@ describe('pubchem_get_summary assay record status through the real client (#106)
         ? status(input, init)
         : pubchemSummaries(input, init);
 
-  /** A fetch PubChem never answers: rejects with the signal's reason once it aborts. */
-  const hangUntilAborted: typeof fetch = (_input, init) =>
-    new Promise<Response>((_resolve, reject) => {
-      const signal = init?.signal;
-      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-
   it('[369, 2] → 369 found: false with status "Revoked" and its record title; 2 keeps the verify sentence (1 of 2)', async () => {
     fetchMock.mockImplementation(pubchemSummaries);
 
@@ -734,10 +735,9 @@ describe('pubchem_get_summary assay record status through the real client (#106)
       `**Identifier not found:** 369\n  Record status: Revoked\n  Name: ${title}\n`,
     );
     expect(readBlockquotes(text).at(-1)).toBe(noticeOf(result));
-    // Both summaries first, then one Status read per missing AID.
+    // The summaries first, then one Status read per missing AID.
     expect(requestedUrls()).toEqual([
-      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/369/summary/JSON',
-      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/2/summary/JSON',
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/369,2/summary/JSON',
       'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/bioassay/369/JSON?heading=Status',
       'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/bioassay/2/JSON?heading=Status',
     ]);
@@ -821,6 +821,522 @@ describe('pubchem_get_summary assay record status through the real client (#106)
     expect(error.code).toBe(JsonRpcErrorCode.RequestCancelled);
     // The client's own cancellation, rethrown — a degraded return would carry the signal's reason.
     expect(error.message).toBe('PubChem request cancelled by the caller.');
+  });
+});
+
+describe('pubchem_get_summary assay batches through the real client (#120)', () => {
+  const STATUS_PATH = (aid: number) => `/rest/pug_view/data/bioassay/${aid}/JSON`;
+
+  it('reads ten AIDs in one request and keeps input order when PubChem answers in another', async () => {
+    const aids = [2551, 1982, 1000, 1729, 1851, 1726, 743255, 1195, 588342, 1727];
+    fetchMock.mockImplementation(async () =>
+      Response.json({
+        AssaySummaries: {
+          AssaySummary: [...aids].reverse().map((AID) => ({ AID, Name: `Assay ${AID}` })),
+        },
+      }),
+    );
+
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: aids.map(String),
+    });
+
+    expect(requestedPaths()).toEqual([`/rest/pug/assay/aid/${aids.join(',')}/summary/JSON`]);
+    const { summaries } = result.structuredContent as { summaries: unknown[] };
+    expect(summaries).toEqual(
+      aids.map((aid) => ({ identifier: aid, found: true, data: { aid, name: `Assay ${aid}` } })),
+    );
+  });
+
+  it('sends a repeated AID once and reads each missing AID’s status once', async () => {
+    fetchMock.mockImplementation(pubchemSummaries);
+
+    await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: ['1001', '369, AID9', '1000', '1001', '369'],
+    });
+
+    expect(requestedPaths()).toEqual([
+      '/rest/pug/assay/aid/1001,369,1000/summary/JSON',
+      STATUS_PATH(369),
+    ]);
+  });
+
+  it('reads a revoked, a live, and a never-issued AID with one summary and two status requests', async () => {
+    fetchMock.mockImplementation(pubchemSummaries);
+
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: ['369', '1000', '999999991'],
+    });
+
+    expect((result.structuredContent as { summaries: unknown[] }).summaries).toMatchObject([
+      { identifier: 369, found: false, status: 'Revoked' },
+      { identifier: 1000, found: true },
+      { identifier: 999999991, found: false },
+    ]);
+    expect((result.structuredContent as { summaries: unknown[] }).summaries[2]).not.toHaveProperty(
+      'status',
+    );
+    expect(requestedPaths()).toEqual([
+      '/rest/pug/assay/aid/369,1000,999999991/summary/JSON',
+      STATUS_PATH(369),
+      STATUS_PATH(999999991),
+    ]);
+  });
+
+  it('reads a 404 "No live AIDs" as every AID missing, then their statuses, with isError false', async () => {
+    fetchMock.mockImplementation(pubchemSummaries);
+
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: ['369', '999999991'],
+    });
+
+    expect(rowsOf(result)).toEqual([
+      { identifier: 369, found: false },
+      { identifier: 999999991, found: false },
+    ]);
+    expect((result.structuredContent as { summaries: unknown[] }).summaries).toMatchObject([
+      { status: 'Revoked' },
+      {},
+    ]);
+    expect(requestedPaths()).toEqual([
+      '/rest/pug/assay/aid/369,999999991/summary/JSON',
+      STATUS_PATH(369),
+      STATUS_PATH(999999991),
+    ]);
+  });
+
+  it('sends nothing when every served piece is invalid and the valid one is past the cap', async () => {
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: [...Array.from({ length: 10 }, (_, i) => `x${i}`), '1000'],
+    });
+
+    expect(rowsOf(result).every((row) => row.invalid)).toBe(true);
+    expect(result.structuredContent).toMatchObject({ unprocessed: ['1000'], foundCount: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('a batch PubChem fails', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const BATCH = { entityType: 'assay' as const, identifiers: ['369', '1000', '1001'] };
+    const PATH = '/rest/pug/assay/aid/369,1000,1001/summary/JSON';
+
+    it.each([
+      ['503, twice', () => new Response('busy', { status: 503 }), 2, 'ServiceUnavailable'],
+      ['400, once', () => fault(400, 'Invalid AID'), 1, undefined],
+      ['404 with another fault, once', () => fault(404, 'No CID found'), 1, 'NotFound'],
+      ['a 200 with no record list, twice', () => Response.json({}), 2, 'ServiceUnavailable'],
+    ] as const)(
+      'answered %s fails the call with no status request',
+      async (_l, respond, requests, code) => {
+        fetchMock.mockImplementation(async () => respond());
+
+        const call = runToolContract(getSummary, BATCH);
+        await vi.runAllTimersAsync();
+        const result = await call;
+
+        expect(result.isError).toBe(true);
+        const { error } = result.structuredContent as { error: { code: number } };
+        if (code) expect(error.code).toBe(JsonRpcErrorCode[code]);
+        expect(requestedPaths()).toEqual(Array.from({ length: requests }, () => PATH));
+      },
+    );
+
+    it('never answered fails the call as Timeout inside its 50 s budget, with no status request', async () => {
+      fetchMock.mockImplementation(hangUntilAborted);
+
+      const call = track(runToolContract(getSummary, BATCH));
+      await vi.advanceTimersByTimeAsync(49_900);
+      expect(call.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(call.value).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: JsonRpcErrorCode.Timeout } },
+      });
+      expect(requestedPaths()).toEqual([PATH, PATH]);
+    });
+  });
+
+  it('fills every row of a repeated AID, in input order, around an invalid and a missing piece', async () => {
+    fetchMock.mockImplementation(pubchemSummaries);
+
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers: ['1001', '369, AID9', '1000', '1001', '369'],
+    });
+
+    const title = 'Literature data for small-molecule inhibitors of Avian Sarcoma Virus Src.';
+    const second = { identifier: 1001, found: true, data: { aid: 1001, name: 'Second assay' } };
+    const revoked = { identifier: 369, found: false, status: 'Revoked', data: { name: title } };
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ requestedCount: 6, foundCount: 3 });
+    expect((result.structuredContent as { summaries: unknown[] }).summaries).toStrictEqual([
+      second,
+      revoked,
+      { identifier: 'AID9', found: false, invalid: true },
+      {
+        identifier: 1000,
+        found: true,
+        data: { aid: 1000, name: 'Mevalonate kinase inhibitors' },
+      },
+      second,
+      revoked,
+    ]);
+    const foundBlock = '**Identifier found:** 1001\n  Aid: 1001\n  Name: Second assay\n';
+    const revokedBlock = `**Identifier not found:** 369\n  Record status: Revoked\n  Name: ${title}\n`;
+    expect((result.content[0] as { text: string }).text).toBe(
+      [
+        '## Assay Summaries\n',
+        foundBlock,
+        revokedBlock,
+        '**Identifier invalid for this entityType, not looked up:** `AID9`\n',
+        '**Identifier found:** 1000\n  Aid: 1000\n  Name: Mevalonate kinase inhibitors\n',
+        foundBlock,
+        revokedBlock,
+      ].join('\n'),
+    );
+  });
+});
+
+describe('pubchem_get_summary assay target paging (#127)', () => {
+  type Target = { accession?: string; name?: string };
+  type RawTarget = { Accession?: string; Name?: string };
+  type TargetRow = {
+    identifier: number;
+    data?: { targets?: Target[]; targetCount?: number };
+  };
+
+  /** AID 1982's 314 targets, as PubChem usually lists them. */
+  const PANEL = readJsonFixture<{
+    AssaySummaries: { AssaySummary: Array<{ AID: number; Target: Array<Required<RawTarget>> }> };
+  }>('assay-summaries.json').AssaySummaries.AssaySummary.find((r) => r.AID === 1982)!.Target;
+  /** Orders PubChem listed the same targets in across identical requests: four `Target` lists for
+   * AID 1851, and the accessions of AID 1982's second. */
+  const ORDERS = readJsonFixture<{ '1851': RawTarget[][]; '1982': string[] }>(
+    'assay-target-orders.json',
+  );
+  const PANEL_REORDERED = ORDERS['1982'].map(
+    (accession) => PANEL.find((t) => t.Accession === accession)!,
+  );
+  /** AID 1851's five targets by accession. */
+  const CYP_TARGETS: Target[] = [
+    { accession: 'NP_000752', name: 'cytochrome P450 1A2' },
+    { accession: 'NP_000760', name: 'cytochrome P450 2C19 precursor' },
+    { accession: 'NP_000762', name: 'cytochrome P450 2C9 precursor' },
+    { accession: 'NP_001020332', name: 'cytochrome P450 2D6 isoform 2' },
+    { accession: 'NP_059488', name: 'cytochrome P450 3A4 isoform 1' },
+  ];
+
+  /** Answers the batch with these `Target` lists by AID; an AID with none is left out. */
+  const serveTargets = (lists: Record<number, RawTarget[] | undefined>) =>
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const aids = ROUTES.assay.segment.exec(path)?.[1]?.split(',').map(Number);
+      if (!aids) return pubchemSummaries(input, init);
+      const AssaySummary = aids
+        .filter((AID) => AID in lists)
+        .map((AID) => ({
+          AID,
+          Name: `Assay ${AID}`,
+          ...(lists[AID] && { Target: lists[AID] }),
+        }));
+      return AssaySummary.length > 0
+        ? Response.json({ AssaySummaries: { AssaySummary } })
+        : fault(404, ROUTES.assay.missing);
+    });
+
+  const read = async (identifiers: string[], targetOffset?: number) => {
+    const result = await runToolContract(getSummary, {
+      entityType: 'assay',
+      identifiers,
+      ...(targetOffset !== undefined && { targetOffset }),
+    });
+    expect(result.isError).toBeFalsy();
+    const { summaries, notice } = result.structuredContent as {
+      summaries: TargetRow[];
+      notice?: string;
+    };
+    const lines = textOf(result).split('\n');
+    return {
+      summaries,
+      notice,
+      targetLines: lines.filter((l) => l.startsWith('  Targets')),
+      text: textOf(result),
+    };
+  };
+
+  it('returns every one of 314 targets once, page by page, while PubChem reorders the list between pages', async () => {
+    const expected = PANEL.map((t) => ({ accession: t.Accession, name: t.Name }));
+    expect(PANEL_REORDERED).not.toEqual(PANEL);
+
+    const walked: Target[] = [];
+    const pageSizes: number[] = [];
+    let next: number | undefined = 0;
+    for (let page = 0; next !== undefined; page += 1) {
+      expect(page).toBeLessThan(13);
+      serveTargets({ 1982: page % 2 === 0 ? PANEL : PANEL_REORDERED });
+      const offset: number = next;
+      const { summaries, notice, targetLines } = await read(['1982'], offset);
+      const { targets, targetCount } = summaries[0]!.data!;
+
+      expect(targetCount).toBe(314);
+      walked.push(...targets!);
+      pageSizes.push(targets!.length);
+      // Both surfaces carry the same page, with how much of the list it is.
+      expect(targetLines).toEqual([
+        `  Targets (${targets!.length} of 314 targets): ${targets!
+          .map((t) => `\`${t.accession}\` — \`${t.name}\``)
+          .join(' | ')}`,
+      ]);
+      const pointer = /targetOffset=(\d+)/.exec(notice ?? '');
+      next = pointer ? Number(pointer[1]) : undefined;
+      expect(next).toBe(offset + 25 < 314 ? offset + 25 : undefined);
+    }
+
+    expect(walked).toEqual(expected);
+    expect(new Set(walked.map((t) => t.accession)).size).toBe(314);
+    expect(pageSizes).toEqual([...Array.from({ length: 12 }, () => 25), 14]);
+  });
+
+  it('names a cut assay, its share of the list, and the next targetOffset on both surfaces', async () => {
+    serveTargets({ 1982: PANEL });
+
+    const { notice, text } = await read(['1982']);
+
+    expect(notice).toBe(
+      'More targets remain: AID 1982 (25 of 314 targets on this page; pass targetOffset=25 to continue).',
+    );
+    expect(readBlockquotes(text).at(-1)).toBe(notice);
+  });
+
+  it.each(ORDERS['1851'].map((list, i) => [i + 1, list] as const))(
+    'returns AID 1851’s five targets by accession from captured order %i, with no notice',
+    async (_i, list) => {
+      serveTargets({ 1851: list });
+
+      const { summaries, notice, targetLines } = await read(['1851']);
+
+      expect(summaries[0]!.data).toMatchObject({ targets: CYP_TARGETS, targetCount: 5 });
+      expect(notice).toBeUndefined();
+      expect(targetLines[0]).toMatch(/^ {2}Targets: `NP_000752` — `cytochrome P450 1A2` \| /);
+    },
+  );
+
+  it('applies one offset to every assay: cut, complete, and past-the-end assays in one batch', async () => {
+    serveTargets({
+      1982: PANEL,
+      1851: ORDERS['1851'][0],
+      7: PANEL.slice(0, 30),
+      8: PANEL.slice(0, 60),
+      1000: PANEL.slice(0, 1),
+      9: undefined,
+    });
+
+    const { summaries, notice, targetLines } = await read(
+      ['1982', '1851', '7', '8', '1982', '1000', '9'],
+      25,
+    );
+
+    expect(
+      summaries.map((s) => [s.identifier, s.data?.targets?.length, s.data?.targetCount]),
+    ).toEqual([
+      [1982, 25, 314],
+      [1851, 0, 5],
+      [7, 5, 30],
+      [8, 25, 60],
+      [1982, 25, 314],
+      [1000, 0, 1],
+      [9, undefined, undefined],
+    ]);
+    // A repeated AID is named once; an assay PubChem lists no target for is not named.
+    expect(notice).toBe(
+      'More targets remain: AID 1982 (25 of 314 targets on this page; pass targetOffset=50 to continue), AID 8 (25 of 60 targets on this page; pass targetOffset=50 to continue). targetOffset 25 is past the last target of AID 1851 (5 targets), AID 1000 (1 target); a lower targetOffset returns those targets.',
+    );
+    expect(targetLines.map((l) => l.slice(0, l.indexOf(':')))).toEqual([
+      '  Targets (25 of 314 targets)',
+      '  Targets (0 of 5 targets)',
+      '  Targets (5 of 30 targets)',
+      '  Targets (25 of 60 targets)',
+      '  Targets (25 of 314 targets)',
+      '  Targets (0 of 1 targets)',
+    ]);
+    expect(targetLines[1]).toBe('  Targets (0 of 5 targets): none at this targetOffset');
+  });
+
+  it.each([
+    [313, 1, undefined],
+    [
+      314,
+      0,
+      'targetOffset 314 is past the last target of AID 1982 (314 targets); a lower targetOffset returns those targets.',
+    ],
+    [
+      325,
+      0,
+      'targetOffset 325 is past the last target of AID 1982 (314 targets); a lower targetOffset returns those targets.',
+    ],
+  ])('targetOffset %i of 314 → %i targets', async (offset, count, expected) => {
+    serveTargets({ 1982: PANEL });
+
+    const { summaries, notice } = await read(['1982'], offset);
+
+    expect(summaries[0]!.data!.targets).toHaveLength(count);
+    expect(summaries[0]!.data!.targetCount).toBe(314);
+    expect(notice).toBe(expected);
+  });
+
+  it('pages at 26 targets and not at 25', async () => {
+    serveTargets({ 1: PANEL.slice(0, 25), 2: PANEL.slice(0, 26) });
+
+    const { summaries, notice, targetLines } = await read(['1', '2']);
+
+    expect(summaries.map((s) => s.data?.targets?.length)).toEqual([25, 25]);
+    expect(notice).toBe(
+      'More targets remain: AID 2 (25 of 26 targets on this page; pass targetOffset=25 to continue).',
+    );
+    expect(targetLines[0]).toMatch(/^ {2}Targets: `/);
+    expect(targetLines[1]).toMatch(/^ {2}Targets \(25 of 26 targets\): `/);
+  });
+
+  it('sorts by accession then name in code-unit order, an entry missing a value after those with it', async () => {
+    serveTargets({
+      1: [
+        { Name: 'nameless accession b' },
+        {},
+        { Accession: 'a1', Name: 'lowercase sorts after uppercase' },
+        { Accession: 'P2' },
+        { Accession: 'P2', Name: 'é' },
+        { Accession: 'P2', Name: 'z' },
+        { Accession: 'P10', Name: '10 before 2' },
+        { Name: 'nameless accession a' },
+        { Accession: 'Z', Name: 'n' },
+      ],
+    });
+
+    const { summaries, notice, targetLines } = await read(['1']);
+
+    expect(summaries[0]!.data).toMatchObject({
+      targets: [
+        { accession: 'P10', name: '10 before 2' },
+        { accession: 'P2', name: 'z' },
+        { accession: 'P2', name: 'é' },
+        { accession: 'P2' },
+        { accession: 'Z', name: 'n' },
+        { accession: 'a1', name: 'lowercase sorts after uppercase' },
+        { name: 'nameless accession a' },
+        { name: 'nameless accession b' },
+      ],
+      targetCount: 9,
+    });
+    expect(notice).toBeUndefined();
+    expect(targetLines[0]).toMatch(/^ {2}Targets \(8 of 9 targets\): `P10`/);
+  });
+
+  it('never points at, and reads as past the end, a page holding only entries with no accession or name', async () => {
+    const blank = Array.from({ length: 30 }, (_, i) => (i % 2 ? {} : { Accession: '', Name: '' }));
+    const mixed = PANEL.slice(0, 25).flatMap((t, i) => [blank[i]!, t]);
+    serveTargets({ 5: [...mixed, ...blank.slice(25)] });
+
+    const first = await read(['5']);
+    expect(first.summaries[0]!.data!.targetCount).toBe(55);
+    expect(first.summaries[0]!.data!.targets!.map((t) => t.accession)).toEqual(
+      PANEL.slice(0, 25).map((t) => t.Accession),
+    );
+    expect(first.notice).toBeUndefined();
+
+    const second = await read(['5'], 25);
+    expect(second.summaries[0]!.data!.targets).toEqual([]);
+    expect(second.notice).toBe(
+      'targetOffset 25 is past the last target of AID 5 (25 targets); a lower targetOffset returns those targets.',
+    );
+  });
+
+  it.each([0, 25])(
+    'at targetOffset %i, omits targets with no notice when there is none to page',
+    async (offset) => {
+      serveTargets({ 1: undefined, 2: [], 3: [{}, { Accession: '' }] });
+
+      const { summaries, notice, targetLines } = await read(['1', '2', '3'], offset);
+
+      expect(summaries.map((s) => s.data)).toStrictEqual([
+        { aid: 1, name: 'Assay 1' },
+        { aid: 2, name: 'Assay 2', targetCount: 0 },
+        { aid: 3, name: 'Assay 3', targetCount: 2 },
+      ]);
+      expect(notice).toBeUndefined();
+      expect(targetLines).toEqual([]);
+    },
+  );
+
+  it('joins the target sentences after the invalid, revoked, and not-found ones in one notice', async () => {
+    serveTargets({ 1982: PANEL, 1851: ORDERS['1851'][0] });
+
+    const { notice, text } = await read(['1982', 'AID9', '369', '2', '1851'], 25);
+
+    expect(notice).toBe(
+      'Not looked up (1 invalid): "AID9" — each assay identifier must be a positive integer AID up to 2147483647. PubChem has no live assay with AID 369 (record status "Revoked", record name "Literature data for small-molecule inhibitors of Avian Sarcoma Virus Src."). If the record name points to a biological target, search pubchem_search_assays for that target by gene symbol or protein name. 1 of 4 assay identifier(s) not found. Verify the ID type matches entityType="assay" (assay: AID, gene: Gene ID, protein: UniProt accession, taxonomy: Tax ID). More targets remain: AID 1982 (25 of 314 targets on this page; pass targetOffset=50 to continue). targetOffset 25 is past the last target of AID 1851 (5 targets); a lower targetOffset returns those targets.',
+    );
+    expect(readBlockquotes(text).at(-1)).toBe(notice);
+  });
+
+  it.each([
+    ['gene', '1956'],
+    ['protein', 'P00533'],
+    ['taxonomy', '9606'],
+  ] as const)('does nothing for a %s summary', async (entityType, id) => {
+    fetchMock.mockImplementation(pubchemSummaries);
+
+    const plain = await runToolContract(getSummary, { entityType, identifiers: [id] });
+    const paged = await runToolContract(getSummary, {
+      entityType,
+      identifiers: [id],
+      targetOffset: 25,
+    });
+
+    expect(paged.structuredContent).toEqual(plain.structuredContent);
+    expect(paged.content).toEqual(plain.content);
+  });
+
+  it('defaults targetOffset to 0 and rejects a negative or fractional one before any request', async () => {
+    expect(getSummary.input.parse({ entityType: 'assay', identifiers: ['1'] })).toMatchObject({
+      targetOffset: 0,
+    });
+    for (const targetOffset of [-1, 1.5]) {
+      const result = await runToolContract(getSummary, {
+        entityType: 'assay',
+        identifiers: ['1982'],
+        targetOffset,
+      });
+      expect(result.isError).toBe(true);
+      expect((result.structuredContent as { error: { code: number } }).error.code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('states the page size, the order, and the offset’s reach in the field descriptions', () => {
+    const { targets, targetCount } =
+      getSummary.output.shape.summaries.element.shape.data.unwrap().shape;
+    const offset = getSummary.input.shape.targetOffset.description;
+
+    expect(targets.description).toMatch(/up to 25.*sorted by accession, then name.*targetOffset/);
+    expect(targetCount.description).toMatch(/25 at a time with targetOffset/);
+    expect(offset).toMatch(/sorted by accession, then name/);
+    expect(offset).toMatch(/25 at a time/);
+    expect(offset).toMatch(/applied to every assay in the call/);
+    expect(offset).toMatch(/no effect on gene, protein, and taxonomy/);
   });
 });
 

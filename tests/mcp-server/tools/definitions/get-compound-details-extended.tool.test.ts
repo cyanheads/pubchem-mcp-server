@@ -7,7 +7,12 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundDetails } from '@/mcp-server/tools/definitions/get-compound-details.tool.js';
 import { readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
-import { asReadBack, literalRead, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import {
+  asReadBack,
+  formatBlock,
+  literalRead,
+  READ_BACK_FUZZ,
+} from '../../../helpers/read-back.js';
 
 const mockClient = {
   getProperties: vi.fn(),
@@ -16,6 +21,7 @@ const mockClient = {
   getClassification: vi.fn(),
   getLiveStatus: vi.fn(),
   getPreferredCids: vi.fn(),
+  getParentCid: vi.fn(),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -29,6 +35,17 @@ beforeEach(() => {
     async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
   );
   mockClient.getPreferredCids.mockResolvedValue(new Map());
+  // PubChem's answer for a compound it records no parent for (#128).
+  mockClient.getParentCid.mockResolvedValue(null);
+});
+
+/** A property row for a compound of one covalent unit and no net charge, as PubChem sends it: the
+ * two values keep it out of the parent lookups. */
+const plainRow = (CID: number) => ({
+  CID,
+  MolecularFormula: 'C1H1',
+  CovalentUnitCount: 1,
+  Charge: 0,
 });
 
 describe('getCompoundDetails handler — PUG View cap', () => {
@@ -218,9 +235,7 @@ describe('getCompoundDetails handler — PUG View cap disclosure (#40)', () => {
   /** 12 found CIDs, descriptions requested — two land past the fan-out limit. */
   const setUpOverflowBatch = () => {
     const cids = Array.from({ length: 12 }, (_, i) => i + 1);
-    mockClient.getProperties.mockResolvedValueOnce(
-      cids.map((cid) => ({ CID: cid, MolecularFormula: 'C1H1' })),
-    );
+    mockClient.getProperties.mockResolvedValueOnce(cids.map(plainRow));
     for (let i = 0; i < 10; i++) {
       mockClient.getDescription.mockResolvedValueOnce([{ text: `Description ${i}` }]);
     }
@@ -264,14 +279,17 @@ describe('getCompoundDetails handler — PUG View cap disclosure (#40)', () => {
 
   it('does not disclose a cap when neither PUG View flag is set', async () => {
     const cids = Array.from({ length: 12 }, (_, i) => i + 1);
-    mockClient.getProperties.mockResolvedValueOnce(
-      cids.map((cid) => ({ CID: cid, MolecularFormula: 'C1H1' })),
-    );
+    mockClient.getProperties.mockResolvedValueOnce(cids.map(plainRow));
     const ctx = createMockContext();
     const input = getCompoundDetails.input.parse({ cids });
     await getCompoundDetails.handler(input, ctx);
 
-    expect(getEnrichment(ctx).skippedCids).toBeUndefined();
+    const enrichment = getEnrichment(ctx);
+    expect(enrichment.skippedCids).toBeUndefined();
+    // Twelve compounds that are no salt, mixture, or ion reach no limit of the parent lookups.
+    expect(mockClient.getParentCid).not.toHaveBeenCalled();
+    expect(enrichment.notice).toBeUndefined();
+    expect(enrichment.truncated).toBe(false);
   });
 
   it('counts only found CIDs toward the limit', async () => {
@@ -468,9 +486,7 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
 
   it('composes the skipped-CID and continuation notices into one string', async () => {
     const cids = Array.from({ length: 12 }, (_, i) => i + 1);
-    mockClient.getProperties.mockResolvedValueOnce(
-      cids.map((cid) => ({ CID: cid, MolecularFormula: 'C1H1' })),
-    );
+    mockClient.getProperties.mockResolvedValueOnce(cids.map(plainRow));
     for (let i = 0; i < 10; i++) {
       mockClient.getDescription.mockResolvedValueOnce(descriptions);
     }
@@ -485,6 +501,80 @@ describe('getCompoundDetails handler — synonym/description continuation (#38)'
 
     expect(notice).toContain('re-request those CIDs');
     expect(notice).toContain('descriptionOffset=2');
+  });
+
+  // Aspirin has 11 distinct descriptions, erlotinib 119 synonyms. A page after the first leaves
+  // out the entries before it as well as the ones after, and only the enrichment says which.
+  it.each<[string, number, number, string, number | undefined]>([
+    ['the first page', 0, 3, 'showing 3 of 11 total', 3],
+    ['a page in the middle', 3, 3, 'showing 3 of 11 total', 6],
+    ['a last page shorter than the cap', 10, 3, 'showing 1 of 11 total', undefined],
+    ['the whole list', 0, 20, '11 total', undefined],
+  ])(
+    'counts %s of descriptions against the total, naming none as remaining (#123)',
+    async (_label, descriptionOffset, maxDescriptions, count, next) => {
+      mockClient.getProperties.mockResolvedValueOnce([{ CID: 2244, MolecularFormula: 'C9H8O4' }]);
+      mockClient.getDescription.mockResolvedValueOnce(
+        Array.from({ length: 11 }, (_, i) => ({ text: `Description ${i}` })),
+      );
+
+      const result = await runToolContract(getCompoundDetails, {
+        cids: [2244],
+        includeDescription: true,
+        descriptionOffset,
+        maxDescriptions,
+      });
+
+      const text = formatBlock(result);
+      expect(text).toContain(`**Descriptions** (${count})\n`);
+      expect(text).not.toMatch(/more/i);
+      const sc = result.structuredContent as Record<string, unknown>;
+      expect(sc.nextDescriptionOffset).toBe(next);
+      expect(sc.truncated).toBe(next !== undefined);
+    },
+  );
+
+  it.each<[string, number, number, string, number | undefined]>([
+    ['the first page', 0, 20, 'showing 20 of 119 total', 20],
+    ['a page in the middle', 20, 20, 'showing 20 of 119 total', 40],
+    ['a last page shorter than the cap', 115, 10, 'showing 4 of 119 total', undefined],
+  ])(
+    'counts %s of synonyms against the total, naming none as remaining (#123)',
+    async (_label, synonymOffset, maxSynonyms, count, next) => {
+      mockClient.getProperties.mockResolvedValueOnce([
+        { CID: 176870, MolecularFormula: 'C22H23N3O4' },
+      ]);
+      mockClient.getSynonyms.mockResolvedValueOnce(
+        new Map([[176870, Array.from({ length: 119 }, (_, i) => `Synonym-${i}`)]]),
+      );
+
+      const result = await runToolContract(getCompoundDetails, {
+        cids: [176870],
+        includeSynonyms: true,
+        synonymOffset,
+        maxSynonyms,
+      });
+
+      const text = formatBlock(result);
+      expect(text).toContain(`**Synonyms** (${count}): \`Synonym-${synonymOffset}\``);
+      expect(text).not.toMatch(/more/i);
+      const sc = result.structuredContent as Record<string, unknown>;
+      expect(sc.nextSynonymOffset).toBe(next);
+      expect(sc.truncated).toBe(next !== undefined);
+    },
+  );
+
+  it('describes each total as the whole list, with no paging advice (#123)', () => {
+    const schema = getCompoundDetails.output['~standard'].jsonSchema.output({
+      target: 'draft-2020-12',
+    }) as {
+      properties: { compounds: { items: { properties: Record<string, { description: string }> } } };
+    };
+    const fields = schema.properties.compounds.items.properties;
+    for (const field of ['descriptionsTotal', 'synonymsTotal']) {
+      expect(fields[field]!.description).toContain('across all pages');
+      expect(fields[field]!.description).not.toMatch(/raise|page with/);
+    }
   });
 
   it('omits offset echoes for lists that were not requested', async () => {
@@ -568,7 +658,7 @@ describe('getCompoundDetails format — additional cases', () => {
     expect(text).toContain('2/2 violations');
   });
 
-  it('renders synonyms with the total and a truncation marker (#24)', () => {
+  it('renders how many synonyms of the total a page holds (#24, #123)', () => {
     // The handler caps `synonyms` to maxSynonyms and reports the full count via synonymsTotal.
     const synonyms = Array.from({ length: 20 }, (_, i) => `Synonym-${i}`);
     const blocks = getCompoundDetails.format!({
@@ -584,8 +674,8 @@ describe('getCompoundDetails format — additional cases', () => {
     });
     const text = (blocks[0]! as { type: 'text'; text: string }).text;
     expect(text).toContain('Synonym-0');
-    expect(text).toContain('25 total');
-    expect(text).toContain('+5 more');
+    expect(text).toContain('**Synonyms** (showing 20 of 25 total): `Synonym-0` | `Synonym-1`');
+    expect(text).not.toMatch(/more/i);
   });
 
   it('renders an empty synonym page as a page boundary, not as "no synonyms" (#38)', () => {
@@ -606,20 +696,15 @@ describe('getCompoundDetails format — additional cases', () => {
     expect(text).toContain('**Descriptions** (7 total): none at this descriptionOffset');
   });
 
-  it('points at both the cap and the offset when descriptions are windowed (#38)', () => {
+  it('renders the total alone when every synonym is on the page (#123)', () => {
     const blocks = getCompoundDetails.format!({
       compounds: [
-        {
-          cid: 2244,
-          found: true,
-          properties: {},
-          descriptions: [{ text: 'first' }],
-          descriptionsTotal: 7,
-        },
+        { cid: 2244, found: true, properties: {}, synonyms: ['Aspirin', 'ASA'], synonymsTotal: 2 },
       ],
     });
     const text = (blocks[0]! as { type: 'text'; text: string }).text;
-    expect(text).toContain('raise maxDescriptions or page with descriptionOffset');
+    expect(text).toContain('**Synonyms** (2 total): `Aspirin` | `ASA`');
+    expect(text).not.toMatch(/showing|more/i);
   });
 
   it('renders every MeSH class structuredContent carries (#37)', () => {

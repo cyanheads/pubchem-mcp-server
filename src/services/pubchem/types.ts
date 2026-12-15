@@ -290,8 +290,9 @@ export interface AssayTargetActivity {
 
 /** Parsed bioactivity record for one AID from the assay summary table. The target fields,
  * outcome and values describe the AID's first target; an AID whose rows name more than one
- * target lists the rest, in table order, under `otherTargets`. `assayType` and `pmids` belong
- * to the AID itself, whichever target is reported. */
+ * target lists the rest, in table order, under `otherTargets`. Each target carries the first
+ * accession and the first Gene ID its rows name, whichever rows those are. `assayType` and
+ * `pmids` belong to the AID itself, whichever target is reported. */
 export interface BioactivityRow {
   activityValues: ActivityValue[];
   aid: number;

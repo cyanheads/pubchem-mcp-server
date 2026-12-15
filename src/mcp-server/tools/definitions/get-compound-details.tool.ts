@@ -11,6 +11,12 @@ import {
   statusLabel,
   statusNotices,
 } from '@/services/pubchem/compound-status.js';
+import {
+  PARENT_CANDIDATE_PROPERTIES,
+  PARENT_LOOKUP_CAP,
+  parentNotices,
+  readParents,
+} from '@/services/pubchem/parent-compound.js';
 import { getPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import type {
   CompoundClassification,
@@ -181,7 +187,7 @@ const MAX_DESCRIPTIONS_CAP = 20;
 export const getCompoundDetails = tool('pubchem_get_compound_details', {
   title: 'Get Compound Details',
   description:
-    'Get detailed compound information by CID. Returns physicochemical properties (molecular weight, SMILES, InChIKey, XLogP, TPSA, etc.), optionally with a textual description (pharmacology, mechanism, therapeutic use), known synonyms, drug-likeness assessment (Lipinski/Veber rules), and/or pharmacological classification (FDA classes, MeSH classes, ATC codes). Fetches up to 100 CIDs per call; CIDs past that are returned in unprocessed for a follow-up call.',
+    'Get detailed compound information by CID. Returns physicochemical properties (molecular weight, SMILES, InChIKey, XLogP, TPSA, etc.), optionally with a textual description (pharmacology, mechanism, therapeutic use), known synonyms, drug-likeness assessment (Lipinski/Veber rules), and/or pharmacological classification (FDA classes, MeSH classes, ATC codes). For a salt, mixture, or ion, parentCid names the CID PubChem treats as its parent compound. Fetches up to 100 CIDs per call; CIDs past that are returned in unprocessed for a follow-up call.',
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -286,6 +292,12 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
               .describe(
                 'Non-live compounds only: the CID PubChem prefers in place of this one, its current record for the compound. Absent when PubChem names no other CID, or did not return it (the notice says so).',
               ),
+            parentCid: z
+              .number()
+              .optional()
+              .describe(
+                `Salts, mixtures, and ions: the CID PubChem treats as this compound's parent, its main component without the counterions (metformin for metformin hydrochloride) or an ion's neutral form (aspirin for acetylsalicylate). It is a different record, with its own properties, bioactivity, and 3D conformers; every other field here describes cid. Looked up for the first ${PARENT_LOOKUP_CAP} compounds in the batch that have several covalent units or a net charge. Absent when PubChem gives no parent, and when the lookup failed or fell past that limit (the notice names those CIDs). A compound of one covalent unit and no net charge is not looked up, although PubChem gives some zwitterions a parent.`,
+              ),
             properties: z
               .record(z.string(), z.unknown())
               .describe(
@@ -311,7 +323,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
               .number()
               .optional()
               .describe(
-                'Total distinct descriptions available for this compound, across all pages. Larger than descriptions.length when more sources exist — raise maxDescriptions or page with descriptionOffset to see them.',
+                'Total distinct descriptions available for this compound, across all pages: the length of the whole list, not of this page.',
               ),
             synonyms: z
               .array(z.string())
@@ -323,7 +335,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
               .number()
               .optional()
               .describe(
-                'Total synonyms available for this compound, across all pages. Larger than synonyms.length when more exist — raise maxSynonyms or page with synonymOffset to see them.',
+                'Total synonyms available for this compound, across all pages: the length of the whole list, not of this page.',
               ),
             drugLikeness: drugLikenessSchema
               .optional()
@@ -394,13 +406,13 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
     truncated: z
       .boolean()
       .describe(
-        'True when this response is not the whole picture: a compound has further synonyms or descriptions past this page, CIDs were skipped by the per-call fan-out limit, or CIDs past the per-call cap were left unfetched. Per-compound totals are in compounds[].synonymsTotal / compounds[].descriptionsTotal; the skipped CIDs are in skippedCids, the unfetched ones in unprocessed.',
+        'True when this response is not the whole picture: a compound has further synonyms or descriptions past this page, CIDs were skipped by the per-call fan-out limit, the parent compound was not looked up for every salt, mixture, and ion, or CIDs past the per-call cap were left unfetched. Per-compound totals are in compounds[].synonymsTotal / compounds[].descriptionsTotal; the skipped CIDs are in skippedCids, those whose parent was not looked up in the notice, the unfetched ones in unprocessed.',
       ),
     notice: z
       .string()
       .optional()
       .describe(
-        'Recovery guidance covering the skipped CIDs, an offset that runs past every compound, pages that remain, and a live status or preferred CID PubChem did not return. Absent when nothing was skipped, truncated, or left unread.',
+        'Recovery guidance covering the skipped CIDs, an offset that runs past every compound, pages that remain, a live status, preferred CID, or parent CID PubChem did not return, and the CIDs whose parent was not looked up. Absent when nothing was skipped, truncated, or left unread.',
       ),
     cappedInputs: cappedInputsField,
   },
@@ -444,17 +456,16 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
      * zero for some or all of PatentCount, PatentFamilyCount, and LiteratureCount when they were
      * requested — and answers a compound record that lacks every requested property with the
      * CID alone (non-live CID 130000000 has no Title). Every compound has a formula, so
-     * MolecularFormula rides along with each request as the discriminator, and is dropped from a
-     * record unless the caller asked for it. A row without it is a CID PubChem has no record for.
+     * MolecularFormula rides along with each request as the discriminator. A row without it is a
+     * CID PubChem has no record for. The properties that pick the parent lookups ride along too.
+     * Each is dropped from a record unless the caller asked for it.
      */
     const discriminator = 'MolecularFormula';
-    const propertyRows = await client.getProperties(
-      cids,
-      dedupeProperties([...props, discriminator]),
-      ctx.signal,
+    const rideAlongs = [discriminator, ...PARENT_CANDIDATE_PROPERTIES].filter(
+      (name) => !props.some((prop) => prop === name),
     );
+    const propertyRows = await client.getProperties(cids, [...props, ...rideAlongs], ctx.signal);
     const propsMap = new Map(propertyRows.map((r) => [r.CID, r]));
-    const keepDiscriminator = props.includes(discriminator);
 
     const isFound = (cid: number): boolean => propsMap.get(cid)?.[discriminator] !== undefined;
 
@@ -463,11 +474,19 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
 
     /**
      * Whether each found CID is live, and the CID PubChem prefers in place of each non-live one
-     * (#105): best-effort side lookups, read before the requests below. Those share the client's
-     * rate limiter, and the side lookups' short time limit would otherwise run while they wait in
-     * its queue behind the description and classification fan-out.
+     * (#105), beside the parent compound of each salt, mixture, and ion: best-effort side lookups,
+     * read before the requests below. Those share the client's rate limiter, and the side lookups'
+     * short time limit would otherwise run while they wait in its queue behind the description and
+     * classification fan-out.
      */
-    const status = await readCompoundStatus(client, foundCids, ctx.signal);
+    const [status, parentRead] = await Promise.all([
+      readCompoundStatus(client, foundCids, ctx.signal),
+      readParents(
+        client,
+        foundCids.flatMap((cid) => propsMap.get(cid) ?? []),
+        ctx.signal,
+      ),
+    ]);
 
     const viewCids = foundCids.slice(0, PUG_VIEW_CID_CAP);
     const skippedViewCids = foundCids.slice(PUG_VIEW_CID_CAP);
@@ -522,7 +541,8 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       // A row for a CID not found can carry zero counts, which describe no compound.
       const row = found ? propsMap.get(cid) : undefined;
       const { CID: _CID, ...properties }: Record<string, unknown> = row ?? { CID: cid };
-      if (!keepDiscriminator) delete properties[discriminator];
+      for (const name of rideAlongs) delete properties[name];
+      const parentCid = parentRead.parents.get(cid);
 
       const compound: {
         cid: number;
@@ -532,12 +552,20 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
         drugLikeness?: DrugLikenessAssessment;
         found: boolean;
         live?: boolean;
+        parentCid?: number;
         preferredCid?: number;
         properties: Record<string, unknown>;
         synonyms?: string[];
         synonymsTotal?: number;
-        // A found CID's status, when PubChem returned it; a CID not found was never sent.
-      } = { cid, found, ...status.statuses.get(cid), properties };
+        // A found CID's status and parent, when PubChem returned them; a CID not found was never
+        // sent.
+      } = {
+        cid,
+        found,
+        ...status.statuses.get(cid),
+        ...(parentCid !== undefined && { parentCid }),
+        properties,
+      };
 
       // Skip enrichment for CIDs not in PubChem — properties is already empty.
       if (!found) return compound;
@@ -562,11 +590,12 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
       return compound;
     });
 
-    // A status PubChem did not return leads the notice: it concerns which record each CID is.
-    const notices: string[] = statusNotices(status);
-    // One depth-0 signal for "you are not seeing everything" — the per-compound totals and
-    // the skipped-CID list say which part is missing.
-    let truncated = false;
+    // A status or parent PubChem did not return leads the notice: it concerns which record each
+    // CID is.
+    const notices: string[] = [...statusNotices(status), ...parentNotices(parentRead)];
+    // One depth-0 signal for "you are not seeing everything" — the per-compound totals, the
+    // skipped-CID list, and the notice say which part is missing.
+    let truncated = parentRead.notLookedUp.length > 0;
 
     // #40 — the PUG View fan-out cap is otherwise invisible: a capped-out CID looks exactly
     // like a compound PubChem has no description for.
@@ -647,6 +676,12 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
 
       const p = c.properties;
       const lines: string[] = [];
+      // Names both records, so the parent's CID never reads as another name for this compound.
+      if (c.parentCid !== undefined) {
+        lines.push(
+          `**Parent compound of CID ${c.cid}:** CID ${c.parentCid}, a different PubChem record; this entry describes CID ${c.cid}`,
+        );
+      }
       if (p.Title) lines.push(`**Title:** ${copyBack(p.Title)}`);
       if (p.IUPACName) lines.push(`**IUPAC Name:** ${copyBack(p.IUPACName)}`);
       lines.push(
@@ -791,13 +826,9 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
 
       // Descriptions (with source attribution; windowed by descriptionOffset/maxDescriptions)
       if (c.descriptions && c.descriptions.length > 0) {
-        const total = c.descriptionsTotal ?? c.descriptions.length;
-        const shown = c.descriptions.length;
-        const header =
-          total > shown
-            ? `\n**Descriptions** (showing ${shown} of ${total} total)`
-            : `\n**Descriptions** (${total} total)`;
-        const descLines: string[] = [header];
+        const descLines: string[] = [
+          `\n**Descriptions** (${pageCount(c.descriptions.length, c.descriptionsTotal)})`,
+        ];
         for (const d of c.descriptions) {
           // Upstream free text — render the statement as a blockquote data block
           // so it reads as retrieved data, not server instructions.
@@ -805,12 +836,6 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
             ? `**Description (${escapeMarkdownInline(d.source)}):**`
             : '**Description:**';
           descLines.push(`${label}\n${quoteData(d.text)}`);
-        }
-        const more = total - shown;
-        if (more > 0) {
-          descLines.push(
-            `_+${more} more description${more === 1 ? '' : 's'} from other sources — raise maxDescriptions or page with descriptionOffset to see them._`,
-          );
         }
         blocks.push(descLines.join('\n\n'));
       }
@@ -821,9 +846,6 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
 
       // Synonyms (windowed by synonymOffset/maxSynonyms in the handler; total reported)
       if (c.synonyms && c.synonyms.length > 0) {
-        const total = c.synonymsTotal ?? c.synonyms.length;
-        const more = total - c.synonyms.length;
-        const suffix = more > 0 ? ` (+${more} more not on this page)` : '';
         /**
          * One code literal per synonym, so the literal is the entry boundary: CAS-style
          * inverted names ("Benzoic acid, 2-(acetyloxy)-") carry their own ", ", and a bare
@@ -832,7 +854,7 @@ export const getCompoundDetails = tool('pubchem_get_compound_details', {
          * inline multi-value separator.
          */
         const syns = c.synonyms.map(literalData).join(' | ');
-        blocks.push(`\n**Synonyms** (${total} total): ${syns}${suffix}`);
+        blocks.push(`\n**Synonyms** (${pageCount(c.synonyms.length, c.synonymsTotal)}): ${syns}`);
       }
 
       blocks.push('');
@@ -862,6 +884,13 @@ function listPage(
     largestTotal,
     nextOffset: offset + cap,
   };
+}
+
+/** How much of one compound's list its page holds. `format()` sees the page and not its offset, so
+ * this counts what is shown and never what remains: entries left out may come before the page.
+ * Where the list continues is the enrichment's to say. */
+function pageCount(shown: number, total = shown): string {
+  return total > shown ? `showing ${shown} of ${total} total` : `${total} total`;
 }
 
 /** A property value read rather than copied: a number as itself, a string escaped

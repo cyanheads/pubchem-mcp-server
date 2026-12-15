@@ -392,11 +392,101 @@ describe('PubChemClient.getAssaySummary multi-target assays (#73)', () => {
 
     expect(rows.map((r) => r.otherTargets)).toEqual([undefined, undefined]);
     expect(rows[0]).toMatchObject({
+      targetAccession: 'P05067',
       targetGeneId: 351,
       activityValues: [{ value: 1 }, { value: 2 }],
     });
-    expect(rows[0]!.targetAccession).toBeUndefined();
     expect(rows[1]).toMatchObject({ targetAccession: 'P49674', targetGeneId: 1454 });
+  });
+});
+
+describe('PubChemClient.getAssaySummary fills a target identifier from any of its rows (#122)', () => {
+  it('fills the accession the first row of an AID leaves out', async () => {
+    // Erlotinib's AIDs 1347055 and 1347085: each substance has a Gene ID row, then a paired one.
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [1347055, 'Inactive', '', 2271, ''],
+        [1347055, 'Inactive', 'AAH17444', 2271, ''],
+        [1347055, 'Inactive', '', 2271, ''],
+        [1347085, 'Inconclusive', '', 956592, ''],
+        [1347085, 'Inconclusive', 'P09992', 956592, ''],
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(176870);
+
+    expect(rows).toEqual([
+      {
+        aid: 1347055,
+        assayName: 'Assay 1347055',
+        outcome: 'Inactive',
+        targetAccession: 'AAH17444',
+        targetGeneId: 2271,
+        activityValues: [],
+      },
+      {
+        aid: 1347085,
+        assayName: 'Assay 1347085',
+        outcome: 'Inconclusive',
+        targetAccession: 'P09992',
+        targetGeneId: 956592,
+        activityValues: [],
+      },
+    ]);
+  });
+
+  it('fills the Gene ID the first row leaves out, from a row naming another accession of the target', async () => {
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [1, 'Active', 'P23219', '', 1],
+        [1, 'Active', 'NP_542158', 5742, 2],
+        [2, 'Active', 'P23219', 5742, 3], // pairs P23219 with the same gene
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2244);
+
+    expect(rows[0]).toMatchObject({ targetAccession: 'P23219', targetGeneId: 5742 });
+    expect(rows[0]).not.toHaveProperty('otherTargets');
+  });
+
+  it('fills each further target from its own rows, never from another target of the AID', async () => {
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [3, 'Active', '', 5742, 1],
+        [3, 'Inactive', '', 5743, 2],
+        [3, 'Inactive', 'Q9Y6K9', '', 3], // paired nowhere
+        [3, 'Inactive', 'P35354', 5743, 4],
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2244);
+
+    expect(rows[0]).toMatchObject({ aid: 3, targetGeneId: 5742 });
+    expect(rows[0]).not.toHaveProperty('targetAccession');
+    expect(rows[0]!.otherTargets?.map(({ accession, geneId }) => [accession, geneId])).toEqual([
+      ['P35354', 5743],
+      ['Q9Y6K9', undefined],
+    ]);
+  });
+
+  it('keeps the first accession and Gene ID a target’s rows name, and takes none from another AID', async () => {
+    fetchMock.mockResolvedValueOnce(
+      targetTable([
+        [4, 'Active', 'P49674', 1454, 1],
+        [4, 'Active', 'NP_001885', 102800317, 2], // joined to the target through AID 5
+        [5, 'Active', 'P49674', 102800317, 3],
+        [6, 'Active', '', 1454, 4], // its pair is on AID 4's rows only
+      ]),
+    );
+
+    const { rows } = await new PubChemClient().getAssaySummary(2244);
+
+    expect(rows.map((r) => [r.aid, r.targetAccession, r.targetGeneId])).toEqual([
+      [4, 'P49674', 1454],
+      [5, 'P49674', 102800317],
+      [6, undefined, 1454],
+    ]);
   });
 });
 

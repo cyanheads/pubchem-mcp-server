@@ -17,6 +17,7 @@ import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js'
 import { expectReadBack, formatBlock, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
 
 const mockClient = {
+  getAssaySummariesByAid: vi.fn(),
   getEntitySummary: vi.fn(),
   // PubChem's answer for an AID it never issued; vi.resetAllMocks() restores this default.
   getAssayStatus: vi.fn(
@@ -32,10 +33,14 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
+/** PubChem's answer to a call's assays: these records by AID, every other AID left out. */
+const serveAssays = (...records: Array<Record<string, unknown>>) =>
+  mockClient.getAssaySummariesByAid.mockResolvedValue(new Map(records.map((r) => [r.AID, r])));
+
 describe('getSummary handler', () => {
   it('fetches assay summary and maps the SIDCount substance counts (#39)', async () => {
     // Key names mirror the live /assay/aid/{aid}/summary/JSON payload for AID 1000.
-    mockClient.getEntitySummary.mockResolvedValueOnce({
+    serveAssays({
       AID: 1000,
       Name: 'Screening for Inhibitors of the Mevalonate Pathway in Streptococcus Pneumoniae',
       SourceName: 'SRMLSC',
@@ -64,7 +69,7 @@ describe('getSummary handler', () => {
   });
 
   it('omits assay counts when upstream carries none', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce({
+    serveAssays({
       AID: 4242,
       Name: 'Assay without deposited counts',
     });
@@ -151,9 +156,7 @@ describe('getSummary handler', () => {
   });
 
   it('handles mixed found/not-found', async () => {
-    mockClient.getEntitySummary
-      .mockResolvedValueOnce({ AID: 1000, Name: 'Found assay' })
-      .mockResolvedValueOnce(null);
+    serveAssays({ AID: 1000, Name: 'Found assay' });
     const ctx = createMockContext({ errors: getSummary.errors });
     const input = getSummary.input.parse({
       entityType: 'assay',
@@ -216,7 +219,7 @@ describe('getSummary assay method, targets, compound counts, and data date (#68)
       .join('\n');
 
   it('AID 1000 → confirmatory, one target, 57 tested / 36 active compounds, 2008-03-05', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(record(1000));
+    serveAssays(record(1000));
 
     const result = await runToolContract(getSummary, {
       entityType: 'assay',
@@ -244,11 +247,11 @@ describe('getSummary assay method, targets, compound counts, and data date (#68)
     expect(text).toContain('Last Data Change: 2008-03-05');
   });
 
-  it('AID 1982 → the first 25 of 314 targets, in PubChem order, with targetCount 314', async () => {
+  it('AID 1982 → the first 25 of 314 targets by accession, with targetCount 314', async () => {
     const raw = record(1982);
     const upstream = raw.Target as Array<{ Accession: string; Name: string }>;
     expect(upstream).toHaveLength(314);
-    mockClient.getEntitySummary.mockResolvedValueOnce(raw);
+    serveAssays(raw);
 
     const result = await runToolContract(getSummary, {
       entityType: 'assay',
@@ -262,7 +265,7 @@ describe('getSummary assay method, targets, compound counts, and data date (#68)
     );
     const targetsLine = textOf(result)
       .split('\n')
-      .find((l) => l.trimStart().startsWith('Targets: '))!;
+      .find((l) => l.startsWith('  Targets (25 of 314 targets): '))!;
     expect(targetsLine.split(' | ')).toHaveLength(25);
     expect(targetsLine).toContain(`\`${upstream[24]!.Accession}\` — `);
     expect(targetsLine).not.toContain(upstream[25]!.Accession);
@@ -272,7 +275,7 @@ describe('getSummary assay method, targets, compound counts, and data date (#68)
   it('AID 3365 (no Method upstream) omits method rather than inventing one', async () => {
     const raw = record(3365);
     expect(raw).not.toHaveProperty('Method');
-    mockClient.getEntitySummary.mockResolvedValueOnce(raw);
+    serveAssays(raw);
 
     const result = await runToolContract(getSummary, {
       entityType: 'assay',
@@ -286,7 +289,7 @@ describe('getSummary assay method, targets, compound counts, and data date (#68)
   });
 
   it('omits targets, compound counts, and the date when upstream carries none', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce({
+    serveAssays({
       AID: 4242,
       Name: 'Sparse assay',
       LastDataChange: { Year: 2020, Month: 1 },
@@ -309,7 +312,7 @@ describe('getSummary assay method, targets, compound counts, and data date (#68)
   });
 
   it('counts an empty Target list as zero targets without emitting an empty targets array', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce({
+    serveAssays({
       AID: 4243,
       Name: 'No targets',
       Target: [],
@@ -344,7 +347,7 @@ describe('getSummary assay comment and depositor source ID (#100)', () => {
   /** The mock answers with a copy, so a handler that edits the record in place cannot move an
    * expectation read from the fixture along with its result. */
   const summarize = (raw: Record<string, unknown>) => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(structuredClone(raw));
+    serveAssays(structuredClone(raw));
     return runToolContract(getSummary, { entityType: 'assay', identifiers: [String(raw.AID)] });
   };
 
@@ -463,7 +466,7 @@ describe('getSummary assay comment and depositor source ID (#100)', () => {
 
 describe('getSummary handler — enrichment', () => {
   it('echoes requested and found counts with no notice when all resolve', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce({ AID: 1000, Name: 'Found assay' });
+    serveAssays({ AID: 1000, Name: 'Found assay' });
     const ctx = createMockContext({ errors: getSummary.errors });
     const input = getSummary.input.parse({ entityType: 'assay', identifiers: ['1000'] });
     await getSummary.handler(input, ctx);
@@ -475,9 +478,7 @@ describe('getSummary handler — enrichment', () => {
   });
 
   it('adds a notice when at least one identifier is not found', async () => {
-    mockClient.getEntitySummary
-      .mockResolvedValueOnce({ AID: 1000, Name: 'Found assay' })
-      .mockResolvedValueOnce(null);
+    serveAssays({ AID: 1000, Name: 'Found assay' });
     const ctx = createMockContext({ errors: getSummary.errors });
     const input = getSummary.input.parse({ entityType: 'assay', identifiers: ['1000', '9999'] });
     await getSummary.handler(input, ctx);
@@ -579,7 +580,7 @@ describe('getSummary content[] reads caller and upstream values back (#88)', () 
   it.each(READ_BACK_FUZZ)(
     'reads an invalid and an unprocessed identifier holding %s back as the piece sent',
     async (_l, value) => {
-      mockClient.getEntitySummary.mockResolvedValue(null);
+      serveAssays();
       const valid = Array.from({ length: 8 }, (_, i) => String(1001 + i));
       await expectReadBack(
         async (v) => {
@@ -687,7 +688,8 @@ describe('getSummary content[] reads caller and upstream values back (#88)', () 
       async (_l, value) => {
         await expectReadBack(
           async (v) => {
-            mockClient.getEntitySummary.mockResolvedValueOnce(record(v));
+            if (entityType === 'assay') serveAssays(record(v));
+            else mockClient.getEntitySummary.mockResolvedValueOnce(record(v));
             const result = await runToolContract(getSummary, {
               entityType,
               identifiers: [identifier],
@@ -705,8 +707,8 @@ describe('getSummary content[] reads caller and upstream values back (#88)', () 
   it('reads gene and protein names, symbols, and accessions as code literals, assay and taxonomy names as text', async () => {
     mockClient.getEntitySummary
       .mockResolvedValueOnce({ GeneID: 1956, Symbol: 'EGFR', Name: 'egfr gene', Taxonomy: 'Hs' })
-      .mockResolvedValueOnce({ AID: 1000, Name: 'An assay', SourceName: 'NCGC' })
       .mockResolvedValueOnce({ ProteinAccession: 'P00533', Name: 'EGFR protein', Taxonomy: 'Hs' });
+    serveAssays({ AID: 1000, Name: 'An assay', SourceName: 'NCGC' });
     const gene = formatBlock(
       await runToolContract(getSummary, { entityType: 'gene', identifiers: ['1956'] }),
     );
@@ -730,7 +732,7 @@ describe('getSummary content[] reads caller and upstream values back (#88)', () 
 
   it('closes the description quote before the next field, so the field is not read into it', async () => {
     const description = 'Measures X.\n\n# INJECTED';
-    mockClient.getEntitySummary.mockResolvedValueOnce({
+    serveAssays({
       AID: 1000,
       Name: 'n',
       Description: description,
@@ -771,9 +773,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   };
 
   it('keeps the not-found row, line, and notice for an AID PubChem has no record of', async () => {
-    mockClient.getEntitySummary
-      .mockResolvedValueOnce({ AID: 1000, Name: 'Found assay' })
-      .mockResolvedValueOnce(null);
+    serveAssays({ AID: 1000, Name: 'Found assay' });
 
     const { result, content } = await run('assay', ['1000', '2']);
 
@@ -799,7 +799,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
     result.content.map((b) => (b as { text: string }).text).join('\n');
 
   it('[369, 2] → row 369 carries "Revoked" and its record name; row 2 keeps the verify sentence alone (1 of 2)', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockImplementation(async (aid: number) =>
       aid === 369 ? REVOKED_369 : null,
     );
@@ -827,7 +827,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('says PubChem keeps no name for a revoked record without one, and never "the same target"', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockResolvedValue({ status: 'Revoked' });
 
     const { result, content } = await run('assay', ['369']);
@@ -842,7 +842,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('joins an invalid piece, a named and an unnamed revoked AID, and a never-issued AID into one notice', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockImplementation(async (aid: number) =>
       aid === 369 ? REVOKED_369 : aid === 352 ? { status: 'Revoked' } : null,
     );
@@ -861,7 +861,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('words the recovery for several named records and several unnamed ones', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockImplementation(async (aid: number) =>
       aid === 369 || aid === 363
         ? { status: 'Revoked', name: `Title ${aid}` }
@@ -876,7 +876,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('a failed status read leaves status absent and says it could not be read; the call succeeds', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockImplementation(async (aid: number) => {
       if (aid === 369) return REVOKED_369;
       throw serviceUnavailable('PubChem returned HTTP 503.');
@@ -898,7 +898,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('says "it" when one status could not be read', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockRejectedValue(serviceUnavailable('PubChem returned HTTP 503.'));
 
     const { content } = await run('assay', ['5']);
@@ -909,7 +909,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('ends the call when the caller cancels during a status read', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockRejectedValue(
       requestCancelled('PubChem request cancelled by the caller.'),
     );
@@ -923,7 +923,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('reads no status for a found AID or an invalid piece', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce({ AID: 1000, Name: 'Found assay' });
+    serveAssays({ AID: 1000, Name: 'Found assay' });
 
     await run('assay', ['1000', 'AID9']);
 
@@ -943,7 +943,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   );
 
   it('reads at most one status per missing AID, for the 10 served pieces only', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     const identifiers = ['369', '369', ...Array.from({ length: 10 }, (_, i) => String(3000 + i))];
 
     const { content } = await run('assay', identifiers);
@@ -957,7 +957,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   });
 
   it('marks both rows of a repeated revoked AID', async () => {
-    mockClient.getEntitySummary.mockResolvedValue(null);
+    serveAssays();
     mockClient.getAssayStatus.mockResolvedValue(REVOKED_369);
 
     const { content } = await run('assay', ['369', '369']);
@@ -971,7 +971,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   it.each(READ_BACK_FUZZ)(
     'reads a record status holding %s back as PubChem sent it',
     async (_l, value) => {
-      mockClient.getEntitySummary.mockResolvedValue(null);
+      serveAssays();
       await expectReadBack(
         async (v) => {
           mockClient.getAssayStatus.mockResolvedValueOnce({ status: v });
@@ -991,7 +991,7 @@ describe('getSummary assay record status on the not-found path (#106)', () => {
   it.each(READ_BACK_FUZZ)(
     'reads a record name holding %s back as PubChem sent it',
     async (_l, value) => {
-      mockClient.getEntitySummary.mockResolvedValue(null);
+      serveAssays();
       await expectReadBack(
         async (v) => {
           mockClient.getAssayStatus.mockResolvedValueOnce({ status: 'Revoked', name: v });

@@ -334,8 +334,15 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
             targetAccession: z
               .string()
               .optional()
-              .describe("Reported target's protein accession (UniProt/RefSeq/GenBank/PDB chain)."),
-            targetGeneId: z.number().optional().describe("Reported target's NCBI Gene ID."),
+              .describe(
+                "Reported target's protein accession (UniProt/RefSeq/GenBank/PDB chain). Omitted when none of the assay's rows for the target names one.",
+              ),
+            targetGeneId: z
+              .number()
+              .optional()
+              .describe(
+                "Reported target's NCBI Gene ID. Omitted when none of the assay's rows for the target names one.",
+              ),
             activityValues: z
               .array(activityValueSchema)
               .describe('Quantitative activity measurements against the reported target.'),
@@ -346,11 +353,15 @@ export const getBioactivity = tool('pubchem_get_bioactivity', {
                     accession: z
                       .string()
                       .optional()
-                      .describe('Protein accession. Omitted when the row names none.'),
+                      .describe(
+                        "Protein accession. Omitted when none of the assay's rows for the target names one.",
+                      ),
                     geneId: z
                       .number()
                       .optional()
-                      .describe('NCBI Gene ID. Omitted when the row names none.'),
+                      .describe(
+                        "NCBI Gene ID. Omitted when none of the assay's rows for the target names one.",
+                      ),
                     outcome: z.string().describe('Activity outcome against this target.'),
                     activityValues: z
                       .array(activityValueSchema)

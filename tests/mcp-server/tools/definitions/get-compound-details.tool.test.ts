@@ -5,9 +5,18 @@
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundDetails } from '@/mcp-server/tools/definitions/get-compound-details.tool.js';
 import { readBlockquotes, readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
+import { hangUntilAborted, settle, track } from '../../../helpers/fake-timer-fetch.js';
+import {
+  answerParent,
+  NO_PARENT,
+  parentLookupCid,
+  parentRecord,
+  parentRequests,
+} from '../../../helpers/pubchem-parent.js';
+import { answerStatus } from '../../../helpers/pubchem-status.js';
 import { formatBlock } from '../../../helpers/read-back.js';
 
 const mockClient = {
@@ -17,6 +26,7 @@ const mockClient = {
   getClassification: vi.fn(),
   getLiveStatus: vi.fn(),
   getPreferredCids: vi.fn(),
+  getParentCid: vi.fn(),
 };
 
 vi.mock('@/services/pubchem/pubchem-client.js', () => ({
@@ -30,6 +40,8 @@ beforeEach(() => {
     async (cids: number[]) => new Map(cids.map((cid) => [cid, true])),
   );
   mockClient.getPreferredCids.mockResolvedValue(new Map());
+  // PubChem's answer for a compound it records no parent for (#128).
+  mockClient.getParentCid.mockResolvedValue(null);
 });
 
 describe('getCompoundDetails handler', () => {
@@ -311,10 +323,11 @@ describe('getCompoundDetails handler', () => {
     });
     await getCompoundDetails.handler(input, ctx);
 
-    // MolecularFormula rides along as the found/not-found discriminator.
+    // MolecularFormula rides along as the found/not-found discriminator, the other two to pick the
+    // parent lookups.
     expect(mockClient.getProperties).toHaveBeenCalledWith(
       [2244],
-      ['XLogP', 'MolecularFormula'],
+      ['XLogP', 'MolecularFormula', 'CovalentUnitCount', 'Charge'],
       expect.any(AbortSignal),
     );
   });
@@ -602,7 +615,7 @@ describe('getCompoundDetails format', () => {
     expect(text).toContain('`Aspirin` | `ASA`');
   });
 
-  it('renders truncation marker when descriptions exceed cap (#7 regression)', () => {
+  it('renders how many descriptions of the total a page holds (#7, #123)', () => {
     const blocks = getCompoundDetails.format!({
       compounds: [
         {
@@ -619,12 +632,13 @@ describe('getCompoundDetails format', () => {
       ],
     });
     const text = (blocks[0]! as { type: 'text'; text: string }).text;
-    expect(text).toContain('+8 more descriptions from other sources');
+    expect(text).toContain('**Descriptions** (showing 3 of 11 total)');
+    expect(text).not.toMatch(/more/i);
     expect(text).toContain('Description (A)');
     expect(text).toContain('Description (C)');
   });
 
-  it('omits truncation marker when descriptions fit (#7 regression)', () => {
+  it('renders the total alone when every description is on the page (#7, #123)', () => {
     const blocks = getCompoundDetails.format!({
       compounds: [
         {
@@ -637,7 +651,8 @@ describe('getCompoundDetails format', () => {
       ],
     });
     const text = (blocks[0]! as { type: 'text'; text: string }).text;
-    expect(text).not.toContain('more description');
+    expect(text).toContain('**Descriptions** (1 total)');
+    expect(text).not.toMatch(/showing|more/i);
     // Description text is framed as a blockquote data block under the label (#27).
     expect(text).toContain('**Description:**');
     expect(text).toContain('> only one');
@@ -901,9 +916,11 @@ const GLUCOSE: Record<string, unknown> = {
 /** The properties each getProperties call asked PubChem for. */
 const requestedProperties = () => mockClient.getProperties.mock.calls.map(([, props]) => props);
 
-/** `props` as the request PubChem receives: MolecularFormula, the found/not-found
- * discriminator, appended unless already named. */
-const withFormula = (props: string[]) => [...props, 'MolecularFormula'];
+/** `props` as the request PubChem receives: MolecularFormula, the found/not-found discriminator,
+ * and the two values that pick the parent lookups, each appended unless already named. */
+const withRideAlongs = (props: string[]) => [
+  ...new Set([...props, 'MolecularFormula', 'CovalentUnitCount', 'Charge']),
+];
 
 describe('getCompoundDetails reads PubChem current property names (#92)', () => {
   beforeEach(() => {
@@ -931,7 +948,7 @@ describe('getCompoundDetails reads PubChem current property names (#92)', () => 
       } as never);
 
       expect(result.isError).toBeFalsy();
-      expect(requestedProperties()).toEqual([withFormula(read)]);
+      expect(requestedProperties()).toEqual([withRideAlongs(read)]);
       const sc = result.structuredContent as Structured;
       expect(sc.compounds[0]!.properties).toEqual(
         Object.fromEntries(read.map((p) => [p, GLUCOSE[p]])),
@@ -952,8 +969,8 @@ describe('getCompoundDetails reads PubChem current property names (#92)', () => 
     expect(older.isError).toBeFalsy();
     expect(current).toEqual(older);
     expect(requestedProperties()).toEqual([
-      withFormula(['IsomericSMILES', 'CanonicalSMILES']),
-      withFormula(['IsomericSMILES', 'CanonicalSMILES']),
+      withRideAlongs(['IsomericSMILES', 'CanonicalSMILES']),
+      withRideAlongs(['IsomericSMILES', 'CanonicalSMILES']),
     ]);
   });
 
@@ -964,7 +981,7 @@ describe('getCompoundDetails reads PubChem current property names (#92)', () => 
     } as never);
 
     expect(result.isError).toBeFalsy();
-    expect(requestedProperties()).toEqual([withFormula(['MolecularWeight'])]);
+    expect(requestedProperties()).toEqual([withRideAlongs(['MolecularWeight'])]);
   });
 
   it.each(['smiles', 'AbsoluteSMILES'])('still rejects %s', async (name) => {
@@ -1010,7 +1027,7 @@ describe('getCompoundDetails reads PubChem current property names (#92)', () => 
       } as never);
 
       expect(result.isError).toBeFalsy();
-      expect(requestedProperties()).toEqual([withFormula(read)]);
+      expect(requestedProperties()).toEqual([withRideAlongs(read)]);
     },
   );
 
@@ -1066,7 +1083,7 @@ describe('getCompoundDetails reads an empty properties list as the default core 
       const result = await runToolContract(getCompoundDetails, { cids: [2244], ...extra });
 
       expect(result.isError).toBeFalsy();
-      expect(requestedProperties()).toEqual([CORE_SET]);
+      expect(requestedProperties()).toEqual([withRideAlongs(CORE_SET)]);
       const sc = result.structuredContent as Structured;
       expect(sc.compounds[0]).toMatchObject({ cid: 2244, found: true });
       const text = (result.content[0] as { type: 'text'; text: string }).text;
@@ -1198,8 +1215,8 @@ describe('getCompoundDetails finds a real compound that lacks every requested pr
     });
 
     expect(requestedProperties()).toEqual([
-      ['Title', 'XLogP', 'MolecularFormula'],
-      ['MolecularFormula', 'Title'],
+      ['Title', 'XLogP', 'MolecularFormula', 'CovalentUnitCount', 'Charge'],
+      ['MolecularFormula', 'Title', 'CovalentUnitCount', 'Charge'],
     ]);
   });
 
@@ -1417,7 +1434,7 @@ describe('getCompoundDetails returns patent and literature counts on request (#1
     } as never);
 
     expect(result.isError).toBeFalsy();
-    expect(requestedProperties()).toEqual([withFormula(COUNTS)]);
+    expect(requestedProperties()).toEqual([withRideAlongs(COUNTS)]);
     expect((result.structuredContent as Structured).compounds).toEqual([
       {
         cid: 9554,
@@ -1514,7 +1531,7 @@ describe('getCompoundDetails returns patent and literature counts on request (#1
   it('leaves the counts out of the default core set', async () => {
     await runToolContract(getCompoundDetails, { cids: [9554] });
 
-    expect(requestedProperties()).toEqual([CORE_SET]);
+    expect(requestedProperties()).toEqual([withRideAlongs(CORE_SET)]);
   });
 });
 
@@ -1701,5 +1718,313 @@ describe('getCompoundDetails reports non-live CIDs and their preferred CID (#105
     const { notice } = result.structuredContent as StatusStructured;
     expect(notice).toContain('PubChem did not return whether CID 2244 is live');
     expect(notice).toContain('pass synonymOffset=1 to continue');
+  });
+});
+
+// ── PubChem's parent compound for salts, mixtures, and ions (#128) ─────────
+
+/** What PubChem's property table holds for these compounds (2026-12-14), trimmed. */
+const PARENT_RECORDS = new Map<number, Record<string, unknown>>([
+  [
+    14219,
+    {
+      Title: 'Metformin Hydrochloride',
+      MolecularFormula: 'C4H12ClN5',
+      CovalentUnitCount: 2,
+      Charge: 0,
+    },
+  ],
+  [
+    3434975,
+    { Title: 'Acetylsalicylate', MolecularFormula: 'C9H7O4-', CovalentUnitCount: 1, Charge: -1 },
+  ],
+  [5234, { Title: 'Sodium Chloride', MolecularFormula: 'ClNa', CovalentUnitCount: 2, Charge: 0 }],
+  [2244, { Title: 'Aspirin', MolecularFormula: 'C9H8O4', CovalentUnitCount: 1, Charge: 0 }],
+]);
+
+const PARENTS = { 14219: 'CID 4091 (Metformin)', 3434975: 'CID 2244 (Aspirin)' };
+
+type ParentStructured = {
+  compounds: Array<{
+    cid: number;
+    found: boolean;
+    parentCid?: number;
+    properties: Record<string, unknown>;
+  }>;
+  notice?: string;
+  skippedCids?: number[];
+  truncated: boolean;
+};
+
+const text = (result: Result) =>
+  result.content.map((block) => (block as { type: 'text'; text: string }).text).join('\n\n');
+
+// The handler over the real client and a stubbed fetch, so the requests, the 404 that means "no
+// parent", and the cache are the client's own.
+describe('getCompoundDetails reports PubChem’s parent compound (#128)', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const PROPERTY_PATH = /^\/rest\/pug\/compound\/cid\/([\d,]+)\/property\/([\w,]+)\/JSON$/;
+
+  /** The path of each request sent, in order. */
+  const paths = () => fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
+  const parentLookups = () => parentRequests(fetchMock.mock.calls);
+
+  /** Answers property tables from `records`, every CID live, and parent lookups with `parent`;
+   * description and synonym requests answer with PubChem's 404. Any other request rejects. */
+  const serve = (
+    parent: typeof fetch = async (input) => answerParent(input, PARENTS)!,
+    records: ReadonlyMap<number, Record<string, unknown>> = PARENT_RECORDS,
+  ) =>
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const table = PROPERTY_PATH.exec(url.pathname);
+      if (table) {
+        const names = table[2]!.split(',');
+        return Response.json({
+          PropertyTable: {
+            Properties: table[1]!.split(',').map((cid) => {
+              const record = records.get(Number(cid)) ?? {};
+              return {
+                CID: Number(cid),
+                ...Object.fromEntries(
+                  names.flatMap((name) => (name in record ? [[name, record[name]]] : [])),
+                ),
+              };
+            }),
+          },
+        });
+      }
+      if (parentLookupCid(input) !== undefined) return parent(input, init);
+      if (url.search === '?heading=Record+Description') {
+        return Response.json(NO_PARENT, { status: 404 });
+      }
+      const status = answerStatus(input, init);
+      if (status) return status;
+      throw new Error(`unmocked fetch: ${url}`);
+    });
+
+  const run = (input: Record<string, unknown>, context?: { signal: AbortSignal }) =>
+    runToolContract(getCompoundDetails, input as never, context && { context });
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    const { PubChemClient } = await vi.importActual<
+      typeof import('@/services/pubchem/pubchem-client.js')
+    >('@/services/pubchem/pubchem-client.js');
+    const client = new PubChemClient();
+    mockClient.getProperties.mockImplementation(
+      (...args: Parameters<typeof client.getProperties>) => client.getProperties(...args),
+    );
+    mockClient.getLiveStatus.mockImplementation(
+      (...args: Parameters<typeof client.getLiveStatus>) => client.getLiveStatus(...args),
+    );
+    mockClient.getParentCid.mockImplementation((...args: Parameters<typeof client.getParentCid>) =>
+      client.getParentCid(...args),
+    );
+    mockClient.getDescription.mockImplementation(
+      (...args: Parameters<typeof client.getDescription>) => client.getDescription(...args),
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('answers { cids: [14219, 3434975, 5234, 2244] } with parents 4091 and 2244 on the first two, on both surfaces', async () => {
+    serve();
+
+    const result = await settle(run({ cids: [14219, 3434975, 5234, 2244] }));
+
+    expect(result.isError).toBeFalsy();
+    const sc = result.structuredContent as ParentStructured;
+    expect(sc.compounds.map((c) => [c.cid, c.parentCid])).toEqual([
+      [14219, 4091],
+      [3434975, 2244],
+      [5234, undefined],
+      [2244, undefined],
+    ]);
+    // Absent, not a key holding undefined.
+    expect(sc.compounds[2]).not.toHaveProperty('parentCid');
+    for (const { properties } of sc.compounds) {
+      expect(properties).not.toHaveProperty('CovalentUnitCount');
+      // Charge is in the default set, so it stays.
+      expect(properties).toHaveProperty('Charge');
+    }
+    expect(sc.notice).toBeUndefined();
+    expect(sc.truncated).toBe(false);
+
+    const block = formatBlock(result);
+    expect(sectionOf(block, 14219)).toContain(
+      '\n**Parent compound of CID 14219:** CID 4091, a different PubChem record; this entry describes CID 14219\n',
+    );
+    expect(sectionOf(block, 3434975)).toContain('**Parent compound of CID 3434975:** CID 2244,');
+    expect(sectionOf(block, 5234)).not.toContain('Parent compound');
+    expect(sectionOf(block, 2244)).not.toContain('Parent compound');
+    // The heading stays the CID and its status.
+    expect(block).toContain('## CID 14219 (found, live)\n');
+
+    expect(parentLookups()).toEqual([14219, 3434975, 5234]);
+    // One properties request, one status read, three parent lookups.
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('asks for the two values beside the caller’s properties, naming each once, and returns only what was asked', async () => {
+    serve();
+    const read = async (properties: string[]) => {
+      const result = await settle(run({ cids: [14219], properties }));
+      const { compounds } = result.structuredContent as ParentStructured;
+      expect(compounds[0]!.parentCid).toBe(4091);
+      return { properties: compounds[0]!.properties, block: formatBlock(result) };
+    };
+
+    expect((await read(['Title'])).properties).toEqual({ Title: 'Metformin Hydrochloride' });
+    expect((await read(['Charge'])).properties).toEqual({ Charge: 0 });
+    expect((await read(['CovalentUnitCount'])).properties).toEqual({ CovalentUnitCount: 2 });
+    // PubChem holds no XLogP for this salt, so nothing the caller asked for came back.
+    const none = await read(['XLogP']);
+    expect(none.properties).toEqual({});
+    expect(none.block).toContain(
+      'PubChem records none of the requested properties for this compound.',
+    );
+    expect(none.block).not.toMatch(/Charge|CovalentUnitCount/);
+
+    expect(requestedProperties()).toEqual([
+      ['Title', 'MolecularFormula', 'CovalentUnitCount', 'Charge'],
+      ['Charge', 'MolecularFormula', 'CovalentUnitCount'],
+      ['CovalentUnitCount', 'MolecularFormula', 'Charge'],
+      ['XLogP', 'MolecularFormula', 'CovalentUnitCount', 'Charge'],
+    ]);
+  });
+
+  /** Twelve two-component salts, CIDs 1001 to 1012. */
+  const twelve = Array.from({ length: 12 }, (_, i) => 1001 + i);
+  const twelveSalts = new Map(
+    twelve.map((cid) => [cid, { MolecularFormula: 'C4H12ClN5', CovalentUnitCount: 2, Charge: 0 }]),
+  );
+  const PAST_CAP =
+    'The parent compound was looked up for the first 10 of 12 compounds in this call with several covalent units or a net charge (limit: 10 per call). CID 1011, 1012 carry no parentCid because they were not looked up; request those CIDs in a follow-up call.';
+
+  it('looks up ten of twelve salts and names the other two, without skippedCids', async () => {
+    serve(async (input) => answerParent(input, { 1001: 'CID 4091' })!, twelveSalts);
+
+    const result = await settle(run({ cids: twelve }));
+
+    const sc = result.structuredContent as ParentStructured;
+    expect(parentLookups()).toEqual(twelve.slice(0, 10));
+    expect(sc.notice).toBe(PAST_CAP);
+    expect(text(result)).toContain(PAST_CAP);
+    expect(sc.truncated).toBe(true);
+    expect(sc).not.toHaveProperty('skippedCids');
+    expect(sc).not.toHaveProperty('enrichedCids');
+    expect(sc.compounds[0]!.parentCid).toBe(4091);
+  });
+
+  it('reads parents before descriptions, and discloses each limit on its own', async () => {
+    serve(undefined, twelveSalts);
+
+    const result = await settle(run({ cids: twelve, includeDescription: true }));
+
+    const sc = result.structuredContent as ParentStructured;
+    expect(sc.skippedCids).toEqual([1011, 1012]);
+    expect(sc.notice).toContain(PAST_CAP);
+    expect(sc.notice).toContain('Descriptions and classification were fetched for the first 10');
+    const searches = fetchMock.mock.calls.map(([input]) => new URL(String(input)).search);
+    expect(searches.lastIndexOf('?heading=Parent+Compound')).toBeLessThan(
+      searches.indexOf('?heading=Record+Description'),
+    );
+  });
+
+  it.each<[string, typeof fetch]>([
+    ['a 503', async () => new Response('busy', { status: 503 })],
+    ['a lookup PubChem never answers', hangUntilAborted],
+    [
+      'a heading with no readable CID',
+      async (input) => Response.json(parentRecord(parentLookupCid(input)!, 'Metformin')),
+    ],
+  ])('leaves parentCid absent and named in the notice after %s', async (_label, failing) => {
+    serve(async (input, init) =>
+      parentLookupCid(input) === 14219 ? failing(input, init) : answerParent(input, PARENTS)!,
+    );
+
+    const result = await settle(run({ cids: [14219, 3434975, 5234] }));
+
+    expect(result.isError).toBeFalsy();
+    const sc = result.structuredContent as ParentStructured;
+    expect(sc.compounds[0]).toMatchObject({ cid: 14219, found: true, live: true });
+    expect(sc.compounds[0]).not.toHaveProperty('parentCid');
+    expect(sc.compounds[1]!.parentCid).toBe(2244);
+    const notice =
+      'PubChem did not return whether CID 14219 has a parent compound, so it carries no parentCid; retry the call to read it.';
+    expect(sc.notice).toBe(notice);
+    expect(noticeText(result)).toEqual([notice]);
+    // Nothing was held back by a limit.
+    expect(sc.truncated).toBe(false);
+    expect(parentLookups()).toEqual([14219, 3434975, 5234]);
+  });
+
+  it('ends the call as cancelled when the caller cancels during a parent lookup', async () => {
+    serve(hangUntilAborted);
+    const controller = new AbortController();
+
+    const call = track(run({ cids: [14219, 2244] }, { signal: controller.signal }));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(parentLookups()).toEqual([14219]);
+    controller.abort('caller went away');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(call.value?.isError).toBe(true);
+    expect((call.value!.structuredContent as { error: { code: number } }).error.code).toBe(
+      JsonRpcErrorCode.RequestCancelled,
+    );
+  });
+
+  it('sends a later page of the same CIDs no parent lookup', async () => {
+    serve();
+
+    await settle(run({ cids: [14219, 5234], includeDescription: true }));
+    const result = await settle(
+      run({ cids: [14219, 5234], includeDescription: true, descriptionOffset: 3 }),
+    );
+
+    expect((result.structuredContent as ParentStructured).compounds[0]!.parentCid).toBe(4091);
+    expect(parentLookups()).toEqual([14219, 5234]);
+  });
+
+  it('looks up no parent for a CID PubChem has no record of', async () => {
+    serve();
+
+    const result = await settle(run({ cids: [NO_RECORD] }));
+
+    expect((result.structuredContent as ParentStructured).compounds).toEqual([
+      { cid: NO_RECORD, found: false, properties: {} },
+    ]);
+    expect(paths()).toHaveLength(1);
+  });
+
+  it('hands every parent lookup the call’s own signal', async () => {
+    serve();
+    const ctx = createMockContext();
+
+    const input = getCompoundDetails.input.parse({ cids: [14219, 5234] });
+    await settle(Promise.resolve(getCompoundDetails.handler(input, ctx)));
+
+    // Identity, not toHaveBeenCalledWith: two AbortSignals compare deep-equal.
+    expect(mockClient.getParentCid.mock.calls.map(([, signal]) => signal === ctx.signal)).toEqual([
+      true,
+      true,
+    ]);
+  });
+
+  it('says in the output schema which compounds are not looked up', () => {
+    const schema = getCompoundDetails.output['~standard'].jsonSchema.output({
+      target: 'draft-2020-12',
+    }) as {
+      properties: { compounds: { items: { properties: Record<string, { description: string }> } } };
+    };
+    const { description } = schema.properties.compounds.items.properties.parentCid!;
+    expect(description).toMatch(/one covalent unit and no net charge is not looked up/);
   });
 });

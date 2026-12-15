@@ -164,8 +164,8 @@ describe('PubChemClient.getSafetyData — GHS parsing', () => {
       statement: 'IF exposed or concerned, get medical advice.',
       decoded: true,
     });
-    // Combined `+` codes (pairs and triples) are preserved as single entries and decoded
-    // from their own combined-key text, not a runtime join of individual codes.
+    // Combined `+` codes (pairs and triples) are preserved as single entries, each decoded to
+    // one statement.
     expect(ghs.precautionaryStatements).toContainEqual({
       code: 'P264+P265',
       statement: 'Wash hands thoroughly after handling. Do not touch eyes.',
@@ -272,6 +272,90 @@ describe('PubChemClient.getSafetyData — GHS parsing', () => {
       'P405',
       'P501',
     ]);
+  });
+
+  /** The precautionary entries of a record whose one code list is `codes`. */
+  const decodeCodes = async (codes: string[]) =>
+    (await ghsFrom(ghsRecord(9554, ['H302: Harmful if swallowed'], [codes.join(', ')]), 9554))
+      .precautionaryStatements;
+
+  it.each([
+    ['P264+P265', 'Wash hands thoroughly after handling. Do not touch eyes.'],
+    ['P301+P316', 'IF SWALLOWED: Get emergency medical help immediately.'],
+    ['P301+P317', 'IF SWALLOWED: Get medical help.'],
+    ['P301+P330+P331', 'IF SWALLOWED: Rinse mouth. Do NOT induce vomiting.'],
+    ['P302+P334', 'IF ON SKIN: Immerse in cool water [or wrap in wet bandages].'],
+    ['P302+P352', 'IF ON SKIN: Wash with plenty of water/…'],
+    [
+      'P303+P361+P353',
+      'IF ON SKIN (or hair): Take off immediately all contaminated clothing. Rinse affected areas with water [or shower].',
+    ],
+    ['P304+P340', 'IF INHALED: Remove person to fresh air and keep comfortable for breathing.'],
+    [
+      'P305+P351+P338',
+      'IF IN EYES: Rinse cautiously with water for several minutes. Remove contact lenses, if present and easy to do. Continue rinsing.',
+    ],
+    [
+      'P305+P354+P338',
+      'IF IN EYES: Immediately rinse with water for several minutes. Remove contact lenses, if present and easy to do. Continue rinsing.',
+    ],
+    ['P308+P316', 'IF exposed or concerned: Get emergency medical help immediately.'],
+    ['P332+P317', 'If skin irritation occurs: Get medical help.'],
+    ['P333+P317', 'If skin irritation or rash occurs: Get medical help.'],
+    ['P337+P317', 'If eye irritation persists: Get medical help.'],
+    ['P342+P316', 'If experiencing respiratory symptoms: Get emergency medical help immediately.'],
+    ['P361+P364', 'Take off immediately all contaminated clothing and wash it before reuse.'],
+    ['P362+P364', 'Take off contaminated clothing and wash it before reuse.'],
+    ['P402+P404', 'Store in a dry place. Store in a closed container.'],
+    ['P403+P233', 'Store in a well-ventilated place. Keep container tightly closed.'],
+    ['P403+P235', 'Store in a well-ventilated place. Keep cool.'],
+    ['P410+P403', 'Protect from sunlight. Store in a well-ventilated place.'],
+  ])('decodes the combined code %s to its standard text', async (code, statement) => {
+    expect(await decodeCodes([code])).toEqual([{ code, statement, decoded: true }]);
+  });
+
+  it('decodes a combined code from its component statements (#124)', async () => {
+    expect(
+      await decodeCodes([
+        'P302+P361+P354',
+        'P302+P317',
+        'P306+P360',
+        'P370+P376',
+        'P370+P372+P380+P373',
+      ]),
+    ).toEqual([
+      {
+        code: 'P302+P361+P354',
+        statement:
+          'IF ON SKIN: Take off immediately all contaminated clothing. Immediately rinse with water for several minutes.',
+        decoded: true,
+      },
+      { code: 'P302+P317', statement: 'IF ON SKIN: Get medical help.', decoded: true },
+      {
+        code: 'P306+P360',
+        statement:
+          'IF ON CLOTHING: Rinse immediately contaminated clothing and skin with plenty of water before removing clothes.',
+        decoded: true,
+      },
+      {
+        code: 'P370+P376',
+        statement: 'In case of fire: Stop leak if safe to do so.',
+        decoded: true,
+      },
+      {
+        code: 'P370+P372+P380+P373',
+        statement:
+          'In case of fire: Explosion risk. Evacuate area. DO NOT fight fire when fire reaches explosives.',
+        decoded: true,
+      },
+    ]);
+  });
+
+  it('leaves a combined code undecoded when any one component has no text, wherever it sits', async () => {
+    const codes = ['P370+P378', 'P371+P380+P375', 'P301+P310+P331', 'P321+P352'];
+    expect(await decodeCodes(codes)).toEqual(
+      codes.map((code) => ({ code, statement: '', decoded: false })),
+    );
   });
 
   it('parses hazard statements carrying a depositor-agreement percentage', async () => {
@@ -2082,6 +2166,204 @@ describe('PubChemClient.getAssayCidPage (#68)', () => {
     await expect(new PubChemClient().getAssayCidPage(1000, true, 0, 20)).rejects.toBeInstanceOf(
       McpError,
     );
+  });
+});
+
+// ── getAssaySummariesByAid, getEntitySummary ──────────────────────────
+
+/** 200 answers that hold no readable record list, for a route whose list is `kind`. */
+const unreadableSummaries = (
+  kind: 'Assay' | 'Gene' | 'Protein' | 'Taxonomy',
+): Array<[label: string, body: string]> => [
+  ['a body that is not JSON', '<html>busy</html>'],
+  ['JSON null', 'null'],
+  ['no envelope', '{}'],
+  ['a fault envelope', '{"Fault":{"Code":"PUGREST.ServerBusy","Message":"Too many requests"}}'],
+  ['an envelope with no list', `{"${kind}Summaries":{}}`],
+  ['a list that is not an array', `{"${kind}Summaries":{"${kind}Summary":{"Name":"n"}}}`],
+  ['an entry that is not an object', `{"${kind}Summaries":{"${kind}Summary":[null]}}`],
+];
+
+/** Runs a call on fake time, so its one retry's backoff costs nothing, and returns its failure. */
+async function failureOnFakeTime(call: () => Promise<unknown>): Promise<unknown> {
+  vi.useFakeTimers();
+  try {
+    const outcome = call().then(
+      (value) => ({ resolvedWith: value }),
+      (error: unknown) => error,
+    );
+    await vi.runAllTimersAsync();
+    return await outcome;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+const UNREADABLE = {
+  code: JsonRpcErrorCode.ServiceUnavailable,
+  message: 'PubChem sent a response that could not be read. Retry shortly.',
+};
+
+describe('PubChemClient.getAssaySummariesByAid (#120)', () => {
+  const summaries = (...records: unknown[]) =>
+    jsonResponse({ AssaySummaries: { AssaySummary: records } });
+  const summaryFault = (status: number, message: string) =>
+    jsonResponse({ Fault: { Code: 'PUGREST.Fault', Message: message } }, status);
+  const requestedUrls = () => fetchMock.mock.calls.map(([input]) => String(input));
+
+  it('reads every AID from one request, keyed by the AID each record names', async () => {
+    // Live shape for 369,1727,999999991,1726: the missing AIDs are left out without a marker.
+    fetchMock.mockResolvedValueOnce(
+      summaries({ AID: 1727, Name: 'Assay 1727' }, { AID: 1726, Name: 'Assay 1726' }),
+    );
+
+    const found = await new PubChemClient().getAssaySummariesByAid([1726, 369, 1727, 999999991]);
+
+    expect(found).toEqual(
+      new Map([
+        [1726, { AID: 1726, Name: 'Assay 1726' }],
+        [1727, { AID: 1727, Name: 'Assay 1727' }],
+      ]),
+    );
+    expect(requestedUrls()).toEqual([
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/1726,369,1727,999999991/summary/JSON',
+    ]);
+  });
+
+  it('sends a repeated AID once, and no request for no AIDs', async () => {
+    const client = new PubChemClient();
+
+    await expect(client.getAssaySummariesByAid([])).resolves.toEqual(new Map());
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(summaries({ AID: 1000 }, { AID: 1727 }));
+    await client.getAssaySummariesByAid([1000, 1727, 1000]);
+    expect(requestedUrls()).toEqual([
+      'https://pubchem.ncbi.nlm.nih.gov/rest/pug/assay/aid/1000,1727/summary/JSON',
+    ]);
+  });
+
+  it('keeps no record for an AID it did not send', async () => {
+    fetchMock.mockResolvedValueOnce(summaries({ AID: 1000 }, { AID: 7 }));
+
+    const found = await new PubChemClient().getAssaySummariesByAid([1000]);
+
+    expect([...found.keys()]).toEqual([1000]);
+  });
+
+  it('reads a 404 "No live AIDs" as no record for any AID, after one request', async () => {
+    fetchMock.mockResolvedValueOnce(summaryFault(404, 'No live AIDs in the supplied AID list'));
+
+    await expect(new PubChemClient().getAssaySummariesByAid([369, 352])).resolves.toEqual(
+      new Map(),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a 404 with another fault', () => summaryFault(404, 'No CID found'), 404],
+    ['a 404 with no fault', () => textResponse('Not Found', 404), 404],
+    ['a 400', () => summaryFault(400, 'Missing AID list'), 400],
+  ])('fails %s after one request, never as no record', async (_label, respond, status) => {
+    fetchMock.mockResolvedValueOnce(respond());
+
+    await expect(new PubChemClient().getAssaySummariesByAid([1000])).rejects.toMatchObject({
+      data: { status },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ...unreadableSummaries('Assay'),
+    ['a record with no AID', '{"AssaySummaries":{"AssaySummary":[{"AID":1000},{"Name":"n"}]}}'],
+    ['a record whose AID is a string', '{"AssaySummaries":{"AssaySummary":[{"AID":"1000"}]}}'],
+  ])('fails a 200 holding %s as unreadable, after its retry', async (_label, body) => {
+    fetchMock.mockImplementation(async () => textResponse(body));
+
+    const error = await failureOnFakeTime(() => new PubChemClient().getAssaySummariesByAid([1000]));
+
+    expect(error).toMatchObject(UNREADABLE);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('PubChemClient.getEntitySummary', () => {
+  it.each([
+    ...unreadableSummaries('Gene').map((c) => ['gene', 1956, ...c] as const),
+    ...unreadableSummaries('Protein').map((c) => ['protein', 'P00533', ...c] as const),
+    ...unreadableSummaries('Taxonomy').map((c) => ['taxonomy', 9606, ...c] as const),
+  ])(
+    '%s %s: fails a 200 holding %s as unreadable, never as no record',
+    async (type, id, _l, body) => {
+      fetchMock.mockImplementation(async () => textResponse(body));
+
+      const error = await failureOnFakeTime(() => new PubChemClient().getEntitySummary(type, id));
+
+      expect(error).toMatchObject(UNREADABLE);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  /** Per entity type: an ID PubChem has a record of, the route it is read from, and the live
+   * answer, trimmed to its identifying fields; then the fault for an ID with no record. */
+  const ROUTES = [
+    [
+      'gene',
+      1956,
+      '/rest/pug/gene/geneid/1956/summary/JSON',
+      { GeneSummaries: { GeneSummary: [{ GeneID: 1956, Symbol: 'EGFR' }] } },
+      { GeneID: 1956, Symbol: 'EGFR' },
+      'No `summary` data found with the given GeneID(s)',
+    ],
+    [
+      'protein',
+      'P00533',
+      '/rest/pug/protein/accession/P00533/summary/JSON',
+      {
+        ProteinSummaries: {
+          ProteinSummary: [
+            { ProteinAccession: 'P00533', Name: 'Epidermal growth factor receptor' },
+          ],
+        },
+      },
+      { ProteinAccession: 'P00533', Name: 'Epidermal growth factor receptor' },
+      'No `summary` data found with the given ProteinAccession(s)',
+    ],
+    [
+      'taxonomy',
+      9606,
+      '/rest/pug/taxonomy/taxid/9606/summary/JSON',
+      {
+        TaxonomySummaries: {
+          TaxonomySummary: [{ TaxonomyID: 9606, ScientificName: 'Homo sapiens' }],
+        },
+      },
+      { TaxonomyID: 9606, ScientificName: 'Homo sapiens' },
+      'No `summary` data found with the given TaxonomyID(s)',
+    ],
+  ] as const;
+
+  it.each(ROUTES)(
+    'reads one %s record from its own request',
+    async (type, id, path, body, record) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(body));
+
+      await expect(new PubChemClient().getEntitySummary(type, id)).resolves.toEqual(record);
+      expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+        `https://pubchem.ncbi.nlm.nih.gov${path}`,
+      ]);
+    },
+  );
+
+  it.each(ROUTES)('answers null for a %s ID PubChem answers 404 or 400', async (...route) => {
+    const [type, id, , , , message] = route;
+    for (const status of [404, 400]) {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ Fault: { Code: 'PUGREST.Fault', Message: message } }, status),
+      );
+      await expect(new PubChemClient().getEntitySummary(type, id)).resolves.toBeNull();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -1,0 +1,206 @@
+{
+  "14219": {
+    "Record": {
+      "RecordType": "CID",
+      "RecordNumber": 14219,
+      "RecordTitle": "Metformin Hydrochloride",
+      "Section": [
+        {
+          "TOCHeading": "Related Records",
+          "Section": [
+            {
+              "TOCHeading": "Parent Compound",
+              "Information": [
+                {
+                  "ReferenceNumber": 53,
+                  "Value": {
+                    "StringWithMarkup": [
+                      {
+                        "String": "CID 4091 (Metformin)",
+                        "Markup": [
+                          {
+                            "Start": 0,
+                            "Length": 20,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/image/imgsrv.fcgi?t=s&cid=4091",
+                            "Type": "Icon"
+                          },
+                          {
+                            "Start": 0,
+                            "Length": 20,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/compound/4091"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "Reference": [
+        {
+          "ReferenceNumber": 53,
+          "SourceName": "PubChem",
+          "SourceID": "PubChem",
+          "Description": "Data deposited in or computed by PubChem",
+          "URL": "https://pubchem.ncbi.nlm.nih.gov"
+        }
+      ]
+    }
+  },
+  "3434975": {
+    "Record": {
+      "RecordType": "CID",
+      "RecordNumber": 3434975,
+      "RecordTitle": "Acetylsalicylate",
+      "Section": [
+        {
+          "TOCHeading": "Related Records",
+          "Section": [
+            {
+              "TOCHeading": "Parent Compound",
+              "Information": [
+                {
+                  "ReferenceNumber": 11,
+                  "Value": {
+                    "StringWithMarkup": [
+                      {
+                        "String": "CID 2244 (Aspirin)",
+                        "Markup": [
+                          {
+                            "Start": 0,
+                            "Length": 18,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/image/imgsrv.fcgi?t=s&cid=2244",
+                            "Type": "Icon"
+                          },
+                          {
+                            "Start": 0,
+                            "Length": 18,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/compound/2244"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "Reference": [
+        {
+          "ReferenceNumber": 11,
+          "SourceName": "PubChem",
+          "SourceID": "PubChem",
+          "Description": "Data deposited in or computed by PubChem",
+          "URL": "https://pubchem.ncbi.nlm.nih.gov"
+        }
+      ]
+    }
+  },
+  "120659339": {
+    "Record": {
+      "RecordType": "CID",
+      "RecordNumber": 120659339,
+      "RecordTitle": "1-[(3aS,6aR)-2,3,3a,4,6,6a-hexahydro-1H-pyrrolo[3,4-c]pyrrol-5-yl]-2-(4-benzoylphenoxy)ethanone;hydrochloride",
+      "Section": [
+        {
+          "TOCHeading": "Related Records",
+          "Section": [
+            {
+              "TOCHeading": "Parent Compound",
+              "Information": [
+                {
+                  "ReferenceNumber": 1,
+                  "Value": {
+                    "StringWithMarkup": [
+                      {
+                        "String": "CID 120659340 (1-[(3aS,6aR)-2,3,3a,4,6,6a-hexahydro-1H-pyrrolo[3,4-c]pyrrol-5-yl]-2-(4-benzoylphenoxy)ethanone)",
+                        "Markup": [
+                          {
+                            "Start": 0,
+                            "Length": 111,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/image/imgsrv.fcgi?t=s&cid=120659340",
+                            "Type": "Icon"
+                          },
+                          {
+                            "Start": 0,
+                            "Length": 111,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/compound/120659340"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "Reference": [
+        {
+          "ReferenceNumber": 1,
+          "SourceName": "PubChem",
+          "SourceID": "PubChem",
+          "Description": "Data deposited in or computed by PubChem",
+          "URL": "https://pubchem.ncbi.nlm.nih.gov"
+        }
+      ]
+    }
+  },
+  "179068157": {
+    "Record": {
+      "RecordType": "CID",
+      "RecordNumber": 179068157,
+      "RecordTitle": "(3R)-3-[amino-[(Z)-2-amino-2-[2-methylsulfanyl-5-(trifluoromethyl)pyrimidin-4-yl]ethenyl]amino]cyclohexan-1-ol;ethane",
+      "Section": [
+        {
+          "TOCHeading": "Related Records",
+          "Section": [
+            {
+              "TOCHeading": "Parent Compound",
+              "Information": [
+                {
+                  "ReferenceNumber": 1,
+                  "Value": {
+                    "StringWithMarkup": [
+                      {
+                        "String": "CID 179068158",
+                        "Markup": [
+                          {
+                            "Start": 0,
+                            "Length": 13,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/image/imgsrv.fcgi?t=s&cid=179068158",
+                            "Type": "Icon"
+                          },
+                          {
+                            "Start": 0,
+                            "Length": 13,
+                            "URL": "https://pubchem.ncbi.nlm.nih.gov/compound/179068158"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "Reference": [
+        {
+          "ReferenceNumber": 1,
+          "SourceName": "PubChem",
+          "SourceID": "PubChem",
+          "Description": "Data deposited in or computed by PubChem",
+          "URL": "https://pubchem.ncbi.nlm.nih.gov"
+        }
+      ]
+    }
+  }
+}

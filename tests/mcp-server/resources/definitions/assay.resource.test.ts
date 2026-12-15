@@ -14,7 +14,7 @@ import { assayResource } from '@/mcp-server/resources/definitions/assay.resource
 import type { AssayRecordStatus } from '@/services/pubchem/types.js';
 
 const mockClient = {
-  getEntitySummary: vi.fn(),
+  getAssaySummariesByAid: vi.fn(),
   // PubChem's answer for an AID it never issued; vi.resetAllMocks() restores this default.
   getAssayStatus: vi.fn(
     async (_aid: number, _signal?: AbortSignal): Promise<AssayRecordStatus | null> => null,
@@ -43,19 +43,33 @@ async function readError(aid: number): Promise<unknown> {
 
 describe('assayResource', () => {
   it('returns the assay summary', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce({ AID: 1000, Name: 'Test assay' });
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(
+      new Map([[1000, { AID: 1000, Name: 'Test assay' }]]),
+    );
     const result = await assayResource.handler({ aid: 1000 }, ctx());
 
     expect(result).toEqual({ aid: 1000, summary: { AID: 1000, Name: 'Test assay' } });
-    expect(mockClient.getEntitySummary).toHaveBeenCalledWith(
-      'assay',
-      1000,
-      expect.any(AbortSignal),
+    expect(mockClient.getAssaySummariesByAid.mock.calls).toEqual([
+      [[1000], expect.any(AbortSignal)],
+    ]);
+  });
+
+  it('returns every target in the order PubChem served them, past the summary tool’s page of 25', async () => {
+    const Target = Array.from({ length: 60 }, (_, i) => ({ Accession: `P${60 - i}`, Name: 'n' }));
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(
+      new Map([[1982, { AID: 1982, Name: 'Kinase panel', Target: structuredClone(Target) }]]),
     );
+
+    const result = await assayResource.handler({ aid: 1982 }, ctx());
+
+    expect(result).toEqual({
+      aid: 1982,
+      summary: { AID: 1982, Name: 'Kinase panel', Target },
+    });
   });
 
   it('throws aid_not_found when the assay does not exist', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(new Map());
     await expect(assayResource.handler({ aid: 999999999 }, ctx())).rejects.toMatchObject({
       code: JsonRpcErrorCode.NotFound,
       message: expect.stringMatching(/No PubChem assay/),
@@ -64,7 +78,7 @@ describe('assayResource', () => {
   });
 
   it('keeps the never-issued message, with no status, when PubChem has no record of the AID', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(new Map());
 
     const error = await readError(2);
 
@@ -80,7 +94,7 @@ describe('assayResource', () => {
 
   it('names a revoked assay’s record status and name, carried in data.status and data.name (#106)', async () => {
     const title = 'Literature data for small-molecule inhibitors of Avian Sarcoma Virus Src.';
-    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(new Map());
     mockClient.getAssayStatus.mockResolvedValueOnce({ status: 'Revoked', name: title });
 
     const error = await readError(369);
@@ -101,7 +115,7 @@ describe('assayResource', () => {
   });
 
   it('says PubChem keeps no name for a revoked record without one, never "the same target" (#106)', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(new Map());
     mockClient.getAssayStatus.mockResolvedValueOnce({ status: 'Revoked' });
 
     const error = await readError(369);
@@ -122,7 +136,7 @@ describe('assayResource', () => {
   });
 
   it('sends the summary and the status read the read’s own signal, not a fresh one', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(new Map());
     mockClient.getAssayStatus.mockResolvedValueOnce({ status: 'Revoked' });
     const context = ctx();
 
@@ -133,12 +147,12 @@ describe('assayResource', () => {
     // Identity, not toHaveBeenCalledWith: two AbortSignals compare deep-equal. The call's 50 s
     // budget is keyed on this object, and the caller's cancellation aborts it.
     expect(mockClient.getAssayStatus.mock.calls).toHaveLength(1);
-    expect(mockClient.getEntitySummary.mock.calls[0]?.[2]).toBe(context.signal);
+    expect(mockClient.getAssaySummariesByAid.mock.calls[0]?.[1]).toBe(context.signal);
     expect(mockClient.getAssayStatus.mock.calls[0]?.[1]).toBe(context.signal);
   });
 
   it('says the record status could not be read when the status read fails (#106)', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(new Map());
     mockClient.getAssayStatus.mockRejectedValueOnce(
       serviceUnavailable('PubChem returned HTTP 503.'),
     );
@@ -157,7 +171,7 @@ describe('assayResource', () => {
   });
 
   it('ends the read when the caller cancels during the status read (#106)', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce(null);
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(new Map());
     mockClient.getAssayStatus.mockRejectedValueOnce(
       requestCancelled('PubChem request cancelled by the caller.'),
     );
@@ -168,7 +182,9 @@ describe('assayResource', () => {
   });
 
   it('reads no status for an assay PubChem serves a summary for', async () => {
-    mockClient.getEntitySummary.mockResolvedValueOnce({ AID: 1000, Name: 'Test assay' });
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(
+      new Map([[1000, { AID: 1000, Name: 'Test assay' }]]),
+    );
 
     await assayResource.handler({ aid: 1000 }, ctx());
 

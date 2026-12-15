@@ -10,6 +10,7 @@ import type { AssayRecordStatus } from '@/services/pubchem/types.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
 
 const mockClient = {
+  getAssaySummariesByAid: vi.fn(),
   getEntitySummary: vi.fn(),
   // PubChem's answer for an AID it never issued; vi.resetAllMocks() restores this default.
   getAssayStatus: vi.fn(
@@ -159,23 +160,56 @@ describe('getSummary handler — taxonomy entity type with lineage', () => {
 });
 
 describe('getSummary handler — batch behavior', () => {
-  it('fetches all identifiers in parallel', async () => {
-    mockClient.getEntitySummary
-      .mockResolvedValueOnce({ AID: 100, Name: 'Assay A' })
-      .mockResolvedValueOnce({ AID: 200, Name: 'Assay B' })
-      .mockResolvedValueOnce(null);
+  it('reads a call’s distinct assays together, on the call’s own signal', async () => {
+    mockClient.getAssaySummariesByAid.mockResolvedValueOnce(
+      new Map([
+        [200, { AID: 200, Name: 'Assay B' }],
+        [100, { AID: 100, Name: 'Assay A' }],
+      ]),
+    );
     const ctx = createMockContext({ errors: getSummary.errors });
     const input = getSummary.input.parse({
       entityType: 'assay',
-      identifiers: ['100', '200', '999'],
+      identifiers: ['100', '200', '999', '100'],
     });
     const result = await getSummary.handler(input, ctx);
 
-    expect(mockClient.getEntitySummary).toHaveBeenCalledTimes(3);
-    expect(result.summaries).toHaveLength(3);
-    expect(result.summaries[0]!.found).toBe(true);
-    expect(result.summaries[2]!.found).toBe(false);
+    expect(mockClient.getAssaySummariesByAid.mock.calls.map(([aids]) => aids)).toEqual([
+      [100, 200, 999],
+    ]);
+    // Identity: the call's 50 s budget is keyed on this object, and the caller's cancellation
+    // aborts it.
+    expect(mockClient.getAssaySummariesByAid.mock.calls[0]?.[1]).toBe(ctx.signal);
+    expect(result.summaries.map((s) => [s.identifier, s.data?.name])).toEqual([
+      [100, 'Assay A'],
+      [200, 'Assay B'],
+      [999, undefined],
+      [100, 'Assay A'],
+    ]);
   });
+
+  it.each([
+    ['gene', ['1956', '2064', '1956'], [1956, 2064]],
+    ['protein', ['P00533', 'p00533', 'P04626'], ['P00533', 'P04626']],
+    ['taxonomy', ['9606', '09606'], [9606]],
+  ] as const)(
+    'sends one request per distinct %s identifier and fills each row it names',
+    async (entityType, identifiers, sent) => {
+      mockClient.getEntitySummary.mockImplementation(async (_type, id) => ({ Name: `n${id}` }));
+      const ctx = createMockContext({ errors: getSummary.errors });
+      const result = await getSummary.handler(
+        getSummary.input.parse({ entityType, identifiers: [...identifiers] }),
+        ctx,
+      );
+
+      expect(mockClient.getEntitySummary.mock.calls).toEqual(
+        sent.map((id) => [entityType, id, expect.any(AbortSignal)]),
+      );
+      for (const call of mockClient.getEntitySummary.mock.calls) expect(call[2]).toBe(ctx.signal);
+      expect(result.summaries).toHaveLength(identifiers.length);
+      expect(result.summaries.every((s) => s.found)).toBe(true);
+    },
+  );
 
   it('reports correct entityType in output', async () => {
     mockClient.getEntitySummary.mockResolvedValueOnce({
