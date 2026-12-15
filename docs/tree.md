@@ -1,6 +1,6 @@
 # pubchem-mcp-server - Directory Structure
 
-Generated on: 2026-12-09 12:28:17
+Generated on: 2026-12-15 06:11:13
 
 ```text
 pubchem-mcp-server/
@@ -171,6 +171,7 @@ pubchem-mcp-server/
 │   │           ├── identifier-case.ts
 │   │           ├── index.ts
 │   │           ├── input-caps.ts
+│   │           ├── name-spelling.ts
 │   │           ├── property-names.ts
 │   │           ├── search-assays.tool.ts
 │   │           ├── search-compounds.tool.ts
@@ -179,6 +180,7 @@ pubchem-mcp-server/
 │   │   └── pubchem/
 │   │       ├── compound-status.ts
 │   │       ├── fingerprint.ts
+│   │       ├── parent-compound.ts
 │   │       ├── patent-cooccurrence.ts
 │   │       ├── pubchem-client.ts
 │   │       ├── sdf-parser.ts
@@ -192,6 +194,7 @@ pubchem-mcp-server/
 │   ├── fixtures/
 │   │   ├── assay-summaries-comment.json
 │   │   ├── assay-summaries.json
+│   │   ├── assay-target-orders.json
 │   │   ├── assaysummary-176870-targets.json
 │   │   ├── assaysummary-2244-cox.json
 │   │   ├── assaysummary-2662-cox2.json
@@ -214,12 +217,14 @@ pubchem-mcp-server/
 │   │   ├── pug-view-bioassay-status-369.json
 │   │   ├── pug-view-cas-ec.json
 │   │   ├── pug-view-mesh.json
+│   │   ├── pug-view-parent-compound.json
 │   │   ├── sdf-2244-conformer-000008C40000000B.sdf
 │   │   └── sdf-2244-default.sdf
 │   ├── helpers/
 │   │   ├── commonmark.ts
 │   │   ├── fake-timer-fetch.ts
 │   │   ├── fixtures.ts
+│   │   ├── pubchem-parent.ts
 │   │   ├── pubchem-status.ts
 │   │   └── read-back.ts
 │   ├── mcp-server/
@@ -252,6 +257,7 @@ pubchem-mcp-server/
 │   │           ├── get-summary.tool.test.ts
 │   │           ├── identifier-case.test.ts
 │   │           ├── input-caps.test.ts
+│   │           ├── name-spelling.test.ts
 │   │           ├── property-names.test.ts
 │   │           ├── search-assays-extended.tool.test.ts
 │   │           ├── search-assays.tool.test.ts
@@ -265,6 +271,7 @@ pubchem-mcp-server/
 │   └── services/
 │       └── pubchem/
 │           ├── fingerprint.test.ts
+│           ├── parent-compound.test.ts
 │           ├── pubchem-client-assay-status.test.ts
 │           ├── pubchem-client-assay-types.test.ts
 │           ├── pubchem-client-cancellation.test.ts
@@ -300,6 +307,7 @@ pubchem-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

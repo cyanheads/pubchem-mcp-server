@@ -2,9 +2,9 @@
 
 **Server:** pubchem-mcp-server
 **Version:** 0.9.2
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -192,11 +192,12 @@ src/
     pubchem/
       compound-status.ts                # Live/non-live status and preferred CID for compounds
       fingerprint.ts                    # Tanimoto similarity over PubChem's 881-bit Fingerprint2D
+      parent-compound.ts                # Which compounds get a parent-CID lookup, and the bounded side lookups
       patent-cooccurrence.ts            # link_db patent co-occurrence rows → interaction entries
       pubchem-client.ts                 # PubChem API client (rate limiting, retry, parsing)
       sdf-parser.ts                     # V2000 SDF → atoms and bonds
       target-rollup.ts                  # Assay summary → one summary per molecular target
-      ttl-cache.ts                      # Bounded in-process map whose entries expire (compound status reads, assay-type AID lists)
+      ttl-cache.ts                      # Bounded in-process map whose entries expire (compound status reads, parent compound reads, assay-type AID lists)
       types.ts                          # API response types and constants
       unless-failed.ts                  # Degrades a best-effort side lookup to undefined on PubChem failure
       xref-lookup.ts                    # Per-type xref lookup (PUG REST + PUG View CAS/EC), failure isolation
@@ -215,6 +216,7 @@ src/
       untrusted-text.ts                 # Framing helpers for upstream text and caller echoes in content[]
       identifier-case.ts                # Case normalization for InChIKeys and protein accessions
       input-caps.ts                     # Per-call caps on ID batches and page sizes, cappedInputs disclosure, cids reader, positive 32-bit ID reader
+      name-spelling.ts                  # Plain spelling of compound and protein names (Greek letters spelled out, superscript digits made plain)
       property-names.ts                 # properties input element (PubChem's current names read as ours), dedupe
       index.ts                          # Barrel export
     resources/definitions/
