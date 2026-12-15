@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.9.3](changelog/0.9.x/0.9.3.md) — 2026-12-15
+
+pubchem_get_compound_details, the compound resource, and the 3D tool's no_3d_structure error report parentCid for salts, mixtures, and ions. pubchem_get_summary pages an assay's targets with targetOffset. Compound and protein names with Greek letters or superscript digits resolve to the right records.
+
 ## [0.9.2](changelog/0.9.x/0.9.2.md) — 2026-12-09
 
 pubchem_get_compound_interactions lists the compounds named with a compound in patents; pubchem_search_assays filters a target's assays by type; PatentCount, PatentFamilyCount, and LiteratureCount properties and a SourceName xref type join the details and xrefs tools; geneid and blank-filter handling tightened.
