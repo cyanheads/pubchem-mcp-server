@@ -149,7 +149,9 @@ export const getCompoundXrefs = tool('pubchem_get_compound_xrefs', {
     const client = getPubChemClient();
     const capped: CappedInput[] = [];
     const pageSize = capPageSize('maxPerType', input.maxPerType, MAX_PER_TYPE_CAP, capped);
-    const { groups, failed } = await lookupXrefs(client, input.cid, input.xrefTypes, ctx.signal);
+    // A repeated type is one lookup and one group.
+    const types = [...new Set(input.xrefTypes)];
+    const { groups, failed } = await lookupXrefs(client, input.cid, types, ctx.signal);
 
     // Offset is applied client-side: PubChem returns a type's whole list in one response, so
     // every group already holds every ID.
@@ -174,7 +176,7 @@ export const getCompoundXrefs = tool('pubchem_get_compound_xrefs', {
     }
     ctx.log.info('Xrefs fetched', {
       cid: input.cid,
-      types: input.xrefTypes,
+      types,
       offset: input.offset,
       totalIds: xrefs.reduce((sum, x) => sum + x.ids.length, 0),
       failed: failed.length,

@@ -204,9 +204,11 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
     const client = getPubChemClient();
     const capped: CappedInput[] = [];
     const pageSize = capPageSize('maxEntries', input.maxEntries, MAX_ENTRIES_CAP, capped);
+    // A repeated kind is one lookup and one page.
+    const requestedKinds = [...new Set(input.kinds)];
     const { entries, pages, failedKinds } = await client.getInteractions(
       input.cid,
-      input.kinds,
+      requestedKinds,
       pageSize,
       input.offset,
       ctx.signal,
@@ -222,7 +224,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
     }
     ctx.log.info('Interactions fetched', {
       cid: input.cid,
-      kinds: input.kinds,
+      kinds: requestedKinds,
       offset: input.offset,
       returned: entries.length,
       failed: failedKinds.length,
@@ -246,7 +248,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
     const remaining = paging.filter((p) => p.truncated);
 
     ctx.enrich({
-      requestedKinds: input.kinds.join(', '),
+      requestedKinds: requestedKinds.join(', '),
       returnedCount: entries.length,
       truncated: remaining.length > 0,
       offset: input.offset,
@@ -346,7 +348,7 @@ export const getCompoundInteractions = tool('pubchem_get_compound_interactions',
     }
 
     // Drug-food answers for approved drugs only; target answers for any assayed compound.
-    if (!recordMissing && food?.totalRecords === 0 && !input.kinds.includes('target')) {
+    if (!recordMissing && food?.totalRecords === 0 && !requestedKinds.includes('target')) {
       noticeParts.push(
         `For the molecular targets CID ${input.cid}'s assays name, request kinds: ["target"].`,
       );

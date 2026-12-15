@@ -81,6 +81,34 @@ describe('getCompoundInteractions — offset input', () => {
   });
 });
 
+describe('getCompoundInteractions — a repeated kind (#125)', () => {
+  it('asks for each kind once, in first-seen order, and echoes the kinds it asked for', async () => {
+    mockClient.getInteractions.mockResolvedValueOnce({
+      entries: [targetEntry(1)],
+      pages: [
+        { kind: 'target', returnedCount: 1, totalRecords: 1, recordsConsumed: 1 },
+        { kind: 'drug-food', returnedCount: 0, totalRecords: 0, recordsConsumed: 0 },
+      ],
+      failedKinds: [],
+    });
+
+    const result = await runToolContract(getCompoundInteractions, {
+      cid: 176870,
+      kinds: ['target', 'drug-food', 'target', 'drug-food'],
+      maxEntries: 5,
+    });
+
+    expect(mockClient.getInteractions).toHaveBeenCalledExactlyOnceWith(
+      176870,
+      ['target', 'drug-food'],
+      5,
+      0,
+      expect.any(AbortSignal),
+    );
+    expect(result.structuredContent).toMatchObject({ requestedKinds: 'target, drug-food' });
+  });
+});
+
 describe('getCompoundInteractions — per-kind continuation', () => {
   it('derives nextOffset from the records the page read, never from maxEntries', async () => {
     // 10 records read for 4 entries — a maxEntries-derived stride would skip 6 records.

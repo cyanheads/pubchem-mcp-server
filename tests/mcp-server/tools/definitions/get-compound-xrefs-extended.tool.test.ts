@@ -125,6 +125,38 @@ describe('getCompoundXrefs handler — sequential fetching', () => {
   });
 });
 
+describe('getCompoundXrefs handler — a repeated type (#125)', () => {
+  it('fetches and returns each type once, in first-seen order, on both surfaces', async () => {
+    mockClient.getHeadingXrefs.mockResolvedValue([
+      { id: '50-99-7', sourceCount: 11 },
+      { id: '2280-44-6', sourceCount: 4 },
+    ]);
+    mockClient.getXrefs.mockResolvedValue([5742]);
+
+    const result = await runToolContract(getCompoundXrefs, {
+      cid: 5793,
+      xrefTypes: ['CAS', 'GeneID', 'CAS', 'GeneID', 'CAS'],
+      maxPerType: 1,
+    });
+
+    expect(mockClient.getHeadingXrefs).toHaveBeenCalledTimes(1);
+    expect(mockClient.getXrefs).toHaveBeenCalledTimes(1);
+    const { xrefs, notice } = result.structuredContent as { xrefs: unknown; notice: string };
+    expect(xrefs).toEqual([
+      {
+        type: 'CAS',
+        ids: ['50-99-7'],
+        sourceCounts: [11],
+        totalAvailable: 2,
+        truncated: true,
+      },
+      { type: 'GeneID', ids: [5742], totalAvailable: 1, truncated: false },
+    ]);
+    expect(notice).toBe('More IDs remain for: CAS (2 total). Pass offset=1 for the next page.');
+    expect(contentText(result).match(/\*\*CAS\*\*/g)).toHaveLength(1);
+  });
+});
+
 describe('getCompoundXrefs handler — empty-result notice (#30)', () => {
   it('emits a notice when every requested type returns zero IDs', async () => {
     mockClient.getXrefs.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
