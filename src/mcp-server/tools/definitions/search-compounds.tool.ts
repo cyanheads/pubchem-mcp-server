@@ -35,6 +35,7 @@ import {
   renderUnprocessed,
   splitBatch,
 } from './input-caps.js';
+import { plainSpelling } from './name-spelling.js';
 import { dedupeProperties, propertyNameSchema } from './property-names.js';
 import { clipEcho, copyBack, literalData, renderNotice } from './untrusted-text.js';
 
@@ -127,6 +128,35 @@ const IDENTIFIER_FORMS: Record<
 
 /** Caller identifiers as a notice or error message lists them, each cut. */
 const echoList = (identifiers: readonly string[]): string => identifiers.map(clipEcho).join(', ');
+
+/** What one identifier's lookup found. The last two are set only for a name {@link plainSpelling}
+ * rewrites: `lookedUpAs` is the plain spelling that matched, and `plainMiss` the plain spelling
+ * that found nothing, in which case `cids` are those of the name as written. */
+interface IdentifierMatch {
+  cids: number[];
+  lookedUpAs?: string;
+  plainMiss?: string;
+}
+
+/**
+ * Looks a name up in its plain spelling, then once more as written when that finds nothing (#129):
+ * PubChem indexes a few names only with the Latin letter it reads a Greek one as (`DL α-terpineol`).
+ * The second lookup runs on an empty answer only, so a failed or rejected first one ends the
+ * identifier's lookup as it stands. PubChem refuses a name with a line break at either end, so
+ * padding is dropped from both.
+ */
+async function searchByPlainName(
+  client: PubChemClient,
+  identifier: string,
+  signal: AbortSignal,
+): Promise<IdentifierMatch> {
+  const name = identifier.trim();
+  const plain = plainSpelling(name);
+  const cids = await client.searchByName(plain, signal);
+  if (plain === name) return { cids };
+  if (cids.length > 0) return { cids, lookedUpAs: plain };
+  return { cids: await client.searchByName(name, signal), plainMiss: plain };
+}
 
 /** The notice of a search that matched no compound. */
 const noMatchNotice = (searchType: z.infer<typeof searchTypeEnum>): string =>
@@ -287,6 +317,12 @@ const resultEntrySchema = z
   .object({
     cid: z.number().describe('PubChem Compound ID.'),
     identifier: z.string().optional().describe('Echoed input identifier (identifier mode only).'),
+    lookedUpAs: z
+      .string()
+      .optional()
+      .describe(
+        'Name lookups only: the name PubChem matched in place of identifier: each Greek letter spelled out (β as beta) and each superscript digit made plain (⁹ as 9). Present only when identifier holds one and matched in that spelling; a name can match an unrelated compound, so check that the CID is the one meant.',
+      ),
     live: z
       .boolean()
       .optional()
@@ -341,7 +377,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       })
       .optional()
       .describe(
-        `Required for identifier search. Array of identifiers to resolve. The per-call cap is ${IDENTIFIERS_CAP}: the first ${IDENTIFIERS_CAP} are looked up, and any past that (up to ${INPUT_CEILING} in all) are returned in unprocessed, in input order, and reported in cappedInputs. Examples: ["aspirin", "ibuprofen"] for name, ["CC(=O)OC1=CC=CC=C1C(=O)O"] for SMILES, ["InChI=1S/C9H8O4/c1-6(10)13-8-5-3-2-4-7(8)9(11)12/h2-5H,1H3,(H,11,12)"] for inchi (sent exactly as written, case kept), ["BSYNRYMUTXBXSQ-UHFFFAOYSA-N"] for inchikey (27-char block format; uppercased before lookup, any case accepted).`,
+        `Required for identifier search. Array of identifiers to resolve. The per-call cap is ${IDENTIFIERS_CAP}: the first ${IDENTIFIERS_CAP} are looked up, and any past that (up to ${INPUT_CEILING} in all) are returned in unprocessed, in input order, and reported in cappedInputs. Examples: ["aspirin", "ibuprofen"] for name (a Greek letter is spelled out before lookup, β as beta, and a superscript digit made plain, ⁹ as 9, as PubChem's names have them), ["CC(=O)OC1=CC=CC=C1C(=O)O"] for SMILES, ["InChI=1S/C9H8O4/c1-6(10)13-8-5-3-2-4-7(8)9(11)12/h2-5H,1H3,(H,11,12)"] for inchi (sent exactly as written, case kept), ["BSYNRYMUTXBXSQ-UHFFFAOYSA-N"] for inchikey (27-char block format; uppercased before lookup, any case accepted).`,
       ),
     formula: z
       .string()
@@ -439,7 +475,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       .array(z.string())
       .optional()
       .describe(
-        'Identifier-mode only: input identifiers that resolved to no CID — PubChem had no match, or could not interpret the input as identifierType (the notice says which). Omitted when every identifier resolved and for non-identifier searches.',
+        'Identifier-mode only: input identifiers, as sent, that resolved to no CID — PubChem had no match (for a name with Greek letters or superscript digits, neither in plain spelling nor as written), or could not interpret the input as identifierType (the notice says which). Omitted when every identifier resolved and for non-identifier searches.',
       ),
     unprocessed: z
       .array(z.string())
@@ -502,7 +538,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       .string()
       .optional()
       .describe(
-        'Recovery guidance when no compounds matched (for an assay search, when the assay recorded none of the requested kind; for a mass search, naming the mass type and window; for a substructure, superstructure, or similarity search on a query CID, saying when PubChem marks that CID non-live and naming the CID it prefers in its place), when the offset runs past the matches observed, when identifiers had no match or could not be interpreted, when identifiers collided on one CID, when PubChem did not return the live status or preferred CID of an identifier-mode row, when further pages remain, when a bounded search reached the offset ceiling, when a mass search reached the most matches PubChem counts, or when a similarity page carries no scores, saying why. Absent when this page is complete, every identifier resolved to its own CID with its status read, and a similarity page carries its scores.',
+        'Recovery guidance when no compounds matched (for an assay search, when the assay recorded none of the requested kind; for a mass search, naming the mass type and window; for a substructure, superstructure, or similarity search on a query CID, saying when PubChem marks that CID non-live and naming the CID it prefers in its place), when the offset runs past the matches observed, when identifiers had no match or could not be interpreted, when a name with Greek letters or superscript digits matched only as written rather than in plain spelling, when identifiers collided on one CID, when PubChem did not return the live status or preferred CID of an identifier-mode row, when further pages remain, when a bounded search reached the offset ceiling, when a mass search reached the most matches PubChem counts, or when a similarity page carries no scores, saying why. Absent when this page is complete, every identifier resolved to its own CID with its status read and no name matched only as written, and a similarity page carries its scores.',
       ),
   },
   enrichmentTrailer: {
@@ -626,8 +662,11 @@ export const searchCompounds = tool('pubchem_search_compounds', {
     const requested =
       input.identifiers ?? (queryIdentifier === undefined ? undefined : [queryIdentifier]);
     if (searchType === 'identifier' && requested) {
+      // PubChem refuses an InChIKey with a line break at either end.
       const normalized =
-        input.identifierType === 'inchikey' ? requested.map(normalizeInchiKey) : requested;
+        input.identifierType === 'inchikey'
+          ? requested.map((key) => normalizeInchiKey(key.trim()))
+          : requested;
       ({ served: identifiers, unprocessed } = splitBatch(
         'identifiers',
         normalized,
@@ -651,7 +690,8 @@ export const searchCompounds = tool('pubchem_search_compounds', {
     let list: { page: CidListPage; narrowing: string | undefined } | undefined;
     // The query a similarity page is scored against (#97).
     let similarityQuery: SimilarityQuery | undefined;
-    const identifierMap = new Map<number, string>();
+    // Identifier mode: the identifier fields of each CID's row, its first requester's.
+    const echoByCid = new Map<number, { identifier: string; lookedUpAs?: string }>();
     // Identifier-mode resolution tracking (#29): every input that resolved to no CID, whether
     // PubChem had no match or rejected the input as unreadable (#55).
     const unresolvedIdentifiers: string[] = [];
@@ -675,16 +715,16 @@ export const searchCompounds = tool('pubchem_search_compounds', {
             `Read query "${clipEcho(queryIdentifier)}" as identifiers[0]; identifier mode takes its lookups in identifiers.`,
           );
         }
-        const lookup = (id: string): Promise<number[]> => {
+        const lookup = async (id: string): Promise<IdentifierMatch> => {
           switch (identifierType) {
             case 'name':
-              return client.searchByName(id, ctx.signal);
+              return searchByPlainName(client, id, ctx.signal);
             case 'smiles':
-              return client.searchBySmiles(id, ctx.signal);
+              return { cids: await client.searchBySmiles(id, ctx.signal) };
             case 'inchi':
-              return client.searchByInchi(id, ctx.signal);
+              return { cids: await client.searchByInchi(id, ctx.signal) };
             case 'inchikey':
-              return client.searchByInchiKey(id, ctx.signal);
+              return { cids: await client.searchByInchiKey(id, ctx.signal) };
           }
         };
         // Settle every lookup so one unreadable input costs only itself. A rejected
@@ -695,13 +735,18 @@ export const searchCompounds = tool('pubchem_search_compounds', {
 
         // Walk inputs in request order: a CID's echo goes to its first requester, unresolved
         // inputs are collected by cause, and a CID with several distinct requesters is a
-        // collision (the output row can echo only one).
-        const notFoundIdentifiers: string[] = [];
+        // collision (the output row can echo only one). The not-found and as-written lists hold
+        // each name as its notice states it, the spelling that found nothing beside it.
+        const notFound: string[] = [];
+        const matchedAsWritten: string[] = [];
         const rejectedIdentifiers: string[] = [];
         let rejectionFault: unknown;
         // Each CID's distinct requesters with their input positions. A notice cuts long
         // identifiers, so two that differ only past the cut are told apart by position.
-        const cidToIdentifiers = new Map<number, { position: number; id: string }[]>();
+        const cidToIdentifiers = new Map<
+          number,
+          { position: number; id: string; lookedUpAs?: string }[]
+        >();
         for (const [i, id] of identifiers.entries()) {
           const outcome = outcomes[i];
           if (outcome?.status === 'rejected') {
@@ -714,20 +759,32 @@ export const searchCompounds = tool('pubchem_search_compounds', {
             rejectionFault ??= reason.data?.fault;
             continue;
           }
-          const cids = outcome?.value ?? [];
+          const { cids, lookedUpAs, plainMiss }: IdentifierMatch = outcome?.value ?? {
+            cids: [],
+          };
           if (cids.length === 0) {
-            notFoundIdentifiers.push(id);
+            notFound.push(
+              plainMiss === undefined
+                ? clipEcho(id)
+                : `${clipEcho(id)} (looked up as "${clipEcho(plainMiss)}", then as written)`,
+            );
             unresolvedIdentifiers.push(id);
             continue;
           }
+          if (plainMiss !== undefined) {
+            matchedAsWritten.push(`${clipEcho(id)} (nothing found for "${clipEcho(plainMiss)}")`);
+          }
           allCids.push(...cids);
+          const spelling = lookedUpAs === undefined ? {} : { lookedUpAs };
           for (const cid of cids) {
             const owners = cidToIdentifiers.get(cid);
             if (owners) {
-              if (!owners.some((owner) => owner.id === id)) owners.push({ position: i, id });
+              if (!owners.some((owner) => owner.id === id)) {
+                owners.push({ position: i, id, ...spelling });
+              }
             } else {
-              cidToIdentifiers.set(cid, [{ position: i, id }]);
-              identifierMap.set(cid, id);
+              cidToIdentifiers.set(cid, [{ position: i, id, ...spelling }]);
+              echoByCid.set(cid, { identifier: id, ...spelling });
             }
           }
         }
@@ -745,9 +802,9 @@ export const searchCompounds = tool('pubchem_search_compounds', {
           );
         }
 
-        if (notFoundIdentifiers.length > 0) {
+        if (notFound.length > 0) {
           noticeParts.push(
-            `${notFoundIdentifiers.length} of ${identifiers.length} identifier(s) did not resolve to a CID: ${echoList(notFoundIdentifiers)}. Verify spelling and that identifierType="${identifierType}" matches the identifier form (name/smiles/inchi/inchikey).`,
+            `${notFound.length} of ${identifiers.length} identifier(s) did not resolve to a CID: ${notFound.join(', ')}. Verify spelling and that identifierType="${identifierType}" matches the identifier form (name/smiles/inchi/inchikey).`,
           );
         }
         if (rejectedIdentifiers.length > 0) {
@@ -755,12 +812,22 @@ export const searchCompounds = tool('pubchem_search_compounds', {
             `PubChem could not interpret ${rejectedIdentifiers.length} of ${identifiers.length} identifier(s) as ${label}: ${echoList(rejectedIdentifiers)}. ${guidance}`,
           );
         }
+        if (matchedAsWritten.length > 0) {
+          noticeParts.push(
+            `${matchedAsWritten.length} of ${identifiers.length} identifier(s) matched only as written: ${matchedAsWritten.join(', ')}. PubChem can read a Greek letter as a Latin one (α as a), so check that each is the compound you mean, for example with pubchem_get_compound_details.`,
+          );
+        }
         for (const [cid, owners] of cidToIdentifiers) {
-          // The first owner is the one the result row echoes.
+          // The first owner is the one the result row echoes, so a spelling PubChem was searched
+          // for in place of another owner's name shows only here.
           const [echoed, ...others] = owners;
           if (echoed !== undefined && others.length > 0) {
             const named = owners
-              .map(({ position, id }) => `identifiers[${position}] "${clipEcho(id)}"`)
+              .map(({ position, id, lookedUpAs }) => {
+                const spelled =
+                  lookedUpAs === undefined ? '' : ` (looked up as "${clipEcho(lookedUpAs)}")`;
+                return `identifiers[${position}] "${clipEcho(id)}"${spelled}`;
+              })
               .join(', ');
             noticeParts.push(
               `${named} all resolved to CID ${cid}; the result row echoes only identifiers[${echoed.position}] for it.`,
@@ -771,13 +838,15 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       }
       case 'formula': {
         // Blank means missing: PubChem answers a whitespace-only formula with unrelated
-        // compounds. A padded formula passes through — PubChem trims it.
-        if (!input.formula?.trim()) {
+        // compounds. PubChem reads past spaces around a formula but refuses a line break (400) or
+        // a tab (500) there, so padding is dropped here.
+        const formula = input.formula?.trim();
+        if (!formula) {
           throw ctx.fail('missing_formula');
         }
         boundedSearch = true;
         allCids = await client.searchByFormula(
-          input.formula,
+          formula,
           input.allowOtherElements,
           recordCap,
           ctx.signal,
@@ -793,29 +862,33 @@ export const searchCompounds = tool('pubchem_search_compounds', {
         }
         // A "cid" query must be an integer string within PubChem's signed 32-bit CID range —
         // catch it here instead of forwarding it into a raw PubChem 400 (#26) or, past
-        // MAX_CID, a CID PUG REST wraps to a negative ID and reports as not found (#59).
-        if (input.queryType === 'cid' && readPositiveInt32(input.query) === undefined) {
+        // MAX_CID, a CID PUG REST wraps to a negative ID and reports as not found (#59). Padding
+        // and leading zeros are dropped, so the search, the scoring, and the status lookup below
+        // all take the CID's own digits. A SMILES query goes out as sent.
+        const queryCid =
+          input.queryType === 'cid' ? readPositiveInt32(input.query.trim()) : undefined;
+        if (input.queryType === 'cid' && queryCid === undefined) {
           throw ctx.fail(
             'invalid_cid_query',
             `queryType is "cid" but query "${clipEcho(input.query)}" is not a CID from 1 to ${MAX_CID}.`,
           );
         }
+        const query = queryCid === undefined ? input.query : String(queryCid);
         boundedSearch = true;
         allCids = await client.searchByStructure(
           input.searchType,
-          input.query,
+          query,
           input.queryType,
           input.threshold,
           recordCap,
           ctx.signal,
         );
         if (input.searchType === 'similarity') {
-          similarityQuery = { query: input.query, queryType: input.queryType };
+          similarityQuery = { query, queryType: input.queryType };
         }
         // A search on a CID PubChem marks non-live can find nothing (#105): only then, read the
         // query CID's status so the notice can say so.
-        if (input.queryType === 'cid' && allCids.length === 0) {
-          const queryCid = Number(input.query);
+        if (queryCid !== undefined && allCids.length === 0) {
           const read = await confirmQueryCidRecord(
             client,
             queryCid,
@@ -1044,10 +1117,11 @@ export const searchCompounds = tool('pubchem_search_compounds', {
     }
 
     const results = pagedCids.map((cid) => {
-      const result: z.infer<typeof resultEntrySchema> = { cid, ...statusRead?.statuses.get(cid) };
-
-      const identifier = identifierMap.get(cid);
-      if (identifier) result.identifier = identifier;
+      const result: z.infer<typeof resultEntrySchema> = {
+        cid,
+        ...statusRead?.statuses.get(cid),
+        ...echoByCid.get(cid),
+      };
       const similarity = page.similarity?.get(cid);
       if (similarity !== undefined) result.similarity = similarity;
       const props = page.properties?.get(cid);
@@ -1074,6 +1148,10 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       const state = r.live === undefined ? '' : ` (${statusLabel(r.live, r.preferredCid)})`;
       return `${score}${state}`;
     };
+    const echo = (identifier: string, lookedUpAs: string | undefined) =>
+      lookedUpAs === undefined
+        ? literalData(identifier)
+        : `${literalData(identifier)}, looked up as ${literalData(lookedUpAs)}`;
     if (result.results.length === 0) {
       lines.push('No results.');
     } else if (result.results.some((r) => r.properties)) {
@@ -1081,7 +1159,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
         lines.push(
           r.identifier === undefined
             ? `**CID ${r.cid}**${marks(r)}`
-            : `**CID ${r.cid}**${marks(r)} — ${literalData(r.identifier)}`,
+            : `**CID ${r.cid}**${marks(r)} — ${echo(r.identifier, r.lookedUpAs)}`,
         );
         if (r.properties) {
           lines.push('**Properties:**');
@@ -1095,7 +1173,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       const items = result.results.map((r) =>
         r.identifier === undefined
           ? `${r.cid}${marks(r)}`
-          : `${r.cid}${marks(r)} (${literalData(r.identifier)})`,
+          : `${r.cid}${marks(r)} (${echo(r.identifier, r.lookedUpAs)})`,
       );
       lines.push(`CIDs: ${items.join(', ')}`);
     }

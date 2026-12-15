@@ -480,6 +480,28 @@ describe('pubchem_search_compounds a structure search on a non-live query CID (#
     },
   );
 
+  it.each([' 10 ', '\t10\n', '0010'])(
+    'reads the status of CID 10, and names it so, for a query sent as %j (#126)',
+    async (query) => {
+      route(noHits, { nonLive: [10], preferred: { 10: 135402006 } });
+
+      const result = await runToolContract(searchCompounds, {
+        searchType: 'substructure',
+        query,
+        queryType: 'cid',
+      });
+
+      expect(result.isError).toBeFalsy();
+      const notice = `${nonLive(10, 'substructure')} PubChem's preferred record for it is CID 135402006: search with query "135402006".`;
+      expect(noticeOf(result)).toBe(notice);
+      expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+      expect(lookups('sids')).toEqual([[10]]);
+      expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe(
+        '/rest/pug/compound/fastsubstructure/cid/10/cids/JSON',
+      );
+    },
+  );
+
   it('points a substructure search on a non-live CID PubChem names no replacement for at a similarity search', async () => {
     route(noHits, { nonLive: [130000000] });
 
@@ -782,7 +804,67 @@ describe('pubchem_search_compounds cross-mode fields and padding (#45 regression
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({ results: [{ cid: 702 }] });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Sent as written: PubChem reads a padded SMILES itself.
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(new URLSearchParams(String(init?.body)).get('smiles')).toBe(' CCO ');
   });
+
+  it.each([' C9H8O4 ', 'C9H8O4\n', '\tC9H8O4', '\r\nC9H8O4\r\n'])(
+    'searches a formula sent as %j without its padding, which PubChem refuses as a line break or tab (#126)',
+    async (formula) => {
+      fetchMock.mockResolvedValueOnce(cidList([2244]));
+
+      const result = await runToolContract(searchCompounds, { searchType: 'formula', formula });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ results: [{ cid: 2244 }] });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe(
+        '/rest/pug/compound/fastformula/C9H8O4/cids/JSON',
+      );
+    },
+  );
+
+  it.each([' BSYNRYMUTXBXSQ-UHFFFAOYSA-N ', 'bsynrymutxbxsq-uhfffaoysa-n\n'])(
+    'looks up an InChIKey sent as %j without its padding (#126)',
+    async (key) => {
+      fetchMock.mockImplementation(
+        async (input, init) => answerStatus(input, init) ?? cidList([2244]),
+      );
+
+      const result = await runToolContract(searchCompounds, {
+        searchType: 'identifier',
+        identifierType: 'inchikey',
+        identifiers: [key],
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        results: [{ cid: 2244, identifier: 'BSYNRYMUTXBXSQ-UHFFFAOYSA-N' }],
+      });
+      expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe(
+        '/rest/pug/compound/inchikey/BSYNRYMUTXBXSQ-UHFFFAOYSA-N/cids/JSON',
+      );
+    },
+  );
+
+  it.each([' 22 44 ', ' CCO ', ' -2244 ', ' 2244.0 ', ' 0 ', ' 2147483648 '])(
+    'still refuses a CID query of %j before any request, naming it as sent (#126)',
+    async (query) => {
+      const result = await runToolContract(searchCompounds, {
+        searchType: 'similarity',
+        query,
+        queryType: 'cid',
+      });
+
+      const error = errorOf(result);
+      expect(error.data?.reason).toBe('invalid_cid_query');
+      expect(error.message).toBe(
+        `queryType is "cid" but query "${query}" is not a CID from 1 to 2147483647.`,
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('pubchem_search_compounds rejected search query (#52)', () => {
@@ -2481,6 +2563,26 @@ describe('pubchem_search_compounds similarity scores (#97)', () => {
     expect(requests()).toEqual(['search fastsimilarity_2d/cid', 'properties GET Fingerprint2D']);
     expect(propertyCids()).toEqual([135, 7456, 338, 2244]);
   });
+
+  it.each([' 2244 ', '\t2244\n', '0002244'])(
+    'searches and scores a CID query sent as %j as CID 2244 (#126)',
+    async (query) => {
+      const result = await runToolContract(searchCompounds, {
+        ...aspirinT75,
+        query,
+        maxResults: 3,
+      });
+
+      const content = contentOf(result);
+      expect(content.results).toEqual(scored.slice(0, 3));
+      expect(content.notice).toBe(PAGE_OF_3);
+      expect(new URL(String(fetchMock.mock.calls[0]?.[0])).pathname).toBe(
+        '/rest/pug/compound/fastsimilarity_2d/cid/2244/cids/JSON',
+      );
+      expect(propertyCids()).toEqual([135, 7456, 338, 2244]);
+      expect(textOf(result)).toContain('CIDs: 135 (similarity 0.754), 7456 (similarity 0.798)');
+    },
+  );
 
   it('scores a full 200-hit page from one POSTed request, every hit at 0.75 or above, CID 5161 at 0.958', async () => {
     const content = contentOf(

@@ -17,6 +17,7 @@ import {
   readPositiveInt32,
   renderCappedInputs,
 } from './input-caps.js';
+import { plainSpelling } from './name-spelling.js';
 import { clipEcho, renderNotice } from './untrusted-text.js';
 
 /** AIDs served per page; a larger maxResults is clamped to this. */
@@ -40,7 +41,7 @@ export const searchAssays = tool('pubchem_search_assays', {
     targetQuery: z
       .string()
       .describe(
-        'Target identifier. Examples: "EGFR" (genesymbol), "Epidermal growth factor receptor" (proteinname), "1956" (geneid), "P00533" (proteinaccession; uppercased before lookup, except a PDB chain ID such as the "A" in "1ZHH_A", which is kept as given).',
+        'Target identifier. Examples: "EGFR" (genesymbol), "Epidermal growth factor receptor" (proteinname; a Greek letter is spelled out before lookup, β as beta, and a superscript digit made plain, as protein names in PubChem have them), "1956" (geneid), "P00533" (proteinaccession; uppercased before lookup, except a PDB chain ID such as the "A" in "1ZHH_A", which is kept as given).',
       ),
     assayType: z
       .array(z.enum(ASSAY_LIST_TYPES))
@@ -83,6 +84,12 @@ export const searchAssays = tool('pubchem_search_assays', {
         'Target identifier type used: genesymbol, proteinname, geneid, or proteinaccession.',
       ),
     targetQuery: z.string().describe('Target identifier searched.'),
+    lookedUpAs: z
+      .string()
+      .optional()
+      .describe(
+        'The protein name PubChem was searched for in place of targetQuery: each Greek letter spelled out (β as beta) and each superscript digit made plain (² as 2). Present only for a proteinname holding one.',
+      ),
     totalFound: z
       .number()
       .describe(
@@ -174,7 +181,19 @@ export const searchAssays = tool('pubchem_search_assays', {
       );
     }
 
-    const targetAids = await client.searchAssaysByTarget(input.targetType, targetQuery, ctx.signal);
+    // PubChem's protein names spell Greek letters out, and "β-lactamase" finds none of the assays
+    // "beta-lactamase" does. Gene symbols hold no Greek letter, and spelling one out finds nothing
+    // either. Unlike a compound name, a target is never read with the Latin letter (PPARα is not
+    // read as PPARA), so the name as sent has nothing more to find.
+    const searchedName =
+      input.targetType === 'proteinname' ? plainSpelling(targetQuery) : targetQuery;
+    const lookedUpAs = searchedName === targetQuery ? undefined : searchedName;
+
+    const targetAids = await client.searchAssaysByTarget(
+      input.targetType,
+      searchedName,
+      ctx.signal,
+    );
     const assayTypes = input.assayType ? [...new Set(input.assayType)] : [];
     const assayTypeFilter = assayTypes.join(', ');
     // A target with no AIDs has nothing to filter, so it reads no type list (#113).
@@ -191,7 +210,10 @@ export const searchAssays = tool('pubchem_search_assays', {
     const aids = allAids.slice(input.offset, input.offset + pageSize);
     const nextOffset = input.offset + aids.length;
     const hasMore = nextOffset < totalFound;
-    const quoted = `"${clipEcho(targetQuery)}"`;
+    const quoted =
+      lookedUpAs === undefined
+        ? `"${clipEcho(targetQuery)}"`
+        : `"${clipEcho(targetQuery)}", looked up as "${clipEcho(lookedUpAs)}"`;
 
     ctx.log.info('Assay search completed', {
       targetType: input.targetType,
@@ -204,6 +226,7 @@ export const searchAssays = tool('pubchem_search_assays', {
 
     // Agent-facing context: target echo, total, page boundary, and recovery notices.
     ctx.enrich({ targetType: input.targetType, targetQuery, totalFound, offset: input.offset });
+    if (lookedUpAs !== undefined) ctx.enrich({ lookedUpAs });
     if (assayTypeFilter) ctx.enrich({ targetTotal: targetAids.length, assayTypeFilter });
     if (hasMore) ctx.enrich({ nextOffset });
     if (capped.length > 0) ctx.enrich({ cappedInputs: capped });

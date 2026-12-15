@@ -493,6 +493,406 @@ describe('identifier batch — caller text in notices and error messages (#74)',
   });
 });
 
+describe('identifier batch — Greek letters in names (#129)', () => {
+  // PubChem's answers on 2026-12-14.
+  const CAROTENE = { 'beta-carotene': [5280489] };
+  const TERPINEOL: Record<string, Upstream> = {
+    'DL alpha-terpineol': noCid,
+    'DL α-terpineol': [17100],
+  };
+  const READ_AS_LATIN =
+    'PubChem can read a Greek letter as a Latin one (α as a), so check that each is the compound you mean, for example with pubchem_get_compound_details.';
+  const SPELLING_ADVICE =
+    'Verify spelling and that identifierType="name" matches the identifier form (name/smiles/inchi/inchikey).';
+
+  const nameBatch = (identifiers: string[], extra: Record<string, unknown> = {}) => ({
+    searchType: 'identifier' as const,
+    identifierType: 'name' as const,
+    identifiers,
+    ...extra,
+  });
+
+  /** Every name PubChem was asked for, in request order. */
+  const namesSent = () =>
+    fetchMock.mock.calls.flatMap(([input]) => {
+      const name = /\/compound\/name\/([^/]+)\/cids\/JSON$/.exec(String(input))?.[1];
+      return name === undefined ? [] : [decodeURIComponent(name)];
+    });
+
+  const noticeOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    (result.structuredContent as { notice?: string }).notice;
+
+  /** The notice, which content[] must read back as structuredContent carries it. */
+  function expectNotice(result: Awaited<ReturnType<typeof runToolContract>>, notice: string) {
+    expect(result.isError).toBeFalsy();
+    expect(noticeOf(result)).toBe(notice);
+    expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+  }
+
+  it('looks up each Greek letter spelled out, and says so on those rows only', async () => {
+    routeIdentifiers({
+      ...CAROTENE,
+      'delta-ALA': [137],
+      'alpha-aminobutyric acid': [6657],
+      'alpha-pinene': [6654],
+    });
+
+    const result = await runToolContract(
+      searchCompounds,
+      nameBatch(['β-carotene', 'δ-ALA', 'α-aminobutyric acid', 'alpha-pinene']),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      results: [
+        { cid: 5280489, live: true, identifier: 'β-carotene', lookedUpAs: 'beta-carotene' },
+        { cid: 137, live: true, identifier: 'δ-ALA', lookedUpAs: 'delta-ALA' },
+        {
+          cid: 6657,
+          live: true,
+          identifier: 'α-aminobutyric acid',
+          lookedUpAs: 'alpha-aminobutyric acid',
+        },
+        { cid: 6654, live: true, identifier: 'alpha-pinene' },
+      ],
+      searchType: 'identifier',
+      totalFound: 4,
+      offset: 0,
+    });
+    expect(namesSent()).toEqual([
+      'beta-carotene',
+      'delta-ALA',
+      'alpha-aminobutyric acid',
+      'alpha-pinene',
+    ]);
+    expect(textOf(result)).toContain(
+      'CIDs: 5280489 (live) (`β-carotene`, looked up as `beta-carotene`), 137 (live) (`δ-ALA`, looked up as `delta-ALA`), 6657 (live) (`α-aminobutyric acid`, looked up as `alpha-aminobutyric acid`), 6654 (live) (`alpha-pinene`)\n',
+    );
+  });
+
+  it('renders lookedUpAs beside the identifier when properties are requested', async () => {
+    routeIdentifiers(CAROTENE, {
+      [`${PUG}/compound/cid/5280489/property/Title/JSON`]: {
+        PropertyTable: { Properties: [{ CID: 5280489, Title: 'Beta-Carotene' }] },
+      },
+    });
+
+    const result = await runToolContract(
+      searchCompounds,
+      nameBatch(['β-carotene'], { properties: ['Title'] }),
+    );
+
+    expect(textOf(result)).toContain(
+      '**CID 5280489** (live) — `β-carotene`, looked up as `beta-carotene`\n**Properties:**\nTitle: `Beta-Carotene`',
+    );
+  });
+
+  it.each([
+    ['delta9-THC', ['Δ9-THC', '∆9-THC', 'delta9-THC']],
+    ['mu-conotoxin GIIIA', ['µ-conotoxin GIIIA', 'μ-conotoxin GIIIA']],
+    ['delta9-THC', ['Δ⁹-THC']],
+  ])('sends every printed form of %s as that one name', async (spelled, identifiers) => {
+    routeIdentifiers({ [spelled]: [16078] });
+
+    const result = await runToolContract(searchCompounds, nameBatch(identifiers));
+
+    expect(result.isError).toBeFalsy();
+    expect(namesSent()).toEqual(identifiers.map(() => spelled));
+  });
+
+  it('makes a superscript digit plain in a name with no Greek letter, and says so', async () => {
+    routeIdentifiers({ '18F-FDG': [68614] });
+
+    const result = await runToolContract(searchCompounds, nameBatch(['¹⁸F-FDG']));
+
+    expect((result.structuredContent as { results: unknown[] }).results).toEqual([
+      { cid: 68614, live: true, identifier: '¹⁸F-FDG', lookedUpAs: '18F-FDG' },
+    ]);
+  });
+
+  it('drops padding PubChem refuses from a name, spelled out or as written, and echoes it as sent', async () => {
+    routeIdentifiers({ aspirin: [2244], ...CAROTENE, ...TERPINEOL });
+
+    const result = await runToolContract(
+      searchCompounds,
+      nameBatch(['aspirin\n', '\tβ-carotene ', ' DL α-terpineol\r\n']),
+    );
+
+    expect((result.structuredContent as { results: unknown[] }).results).toEqual([
+      { cid: 2244, live: true, identifier: 'aspirin\n' },
+      { cid: 5280489, live: true, identifier: '\tβ-carotene ', lookedUpAs: 'beta-carotene' },
+      { cid: 17100, live: true, identifier: ' DL α-terpineol\r\n' },
+    ]);
+    expect(namesSent().toSorted()).toEqual(
+      ['aspirin', 'beta-carotene', 'DL alpha-terpineol', 'DL α-terpineol'].toSorted(),
+    );
+  });
+
+  it('carries lookedUpAs on every CID of a name with several, page by page', async () => {
+    routeIdentifiers({ 'alpha-bisabolol': [1549992, 10586, 442343, 1201551] });
+
+    const result = await runToolContract(
+      searchCompounds,
+      nameBatch(['α-bisabolol'], { offset: 1, maxResults: 2 }),
+    );
+
+    expect(result.structuredContent).toMatchObject({
+      results: [
+        { cid: 10586, identifier: 'α-bisabolol', lookedUpAs: 'alpha-bisabolol' },
+        { cid: 442343, identifier: 'α-bisabolol', lookedUpAs: 'alpha-bisabolol' },
+      ],
+      totalFound: 4,
+      nextOffset: 3,
+    });
+  });
+
+  it('looks a name up as written when the spelled-out one finds nothing, and asks to check the match', async () => {
+    routeIdentifiers({ ...TERPINEOL, aspirin: [2244] });
+
+    const result = await runToolContract(searchCompounds, nameBatch(['DL α-terpineol', 'aspirin']));
+
+    expect((result.structuredContent as { results: unknown[] }).results).toEqual([
+      { cid: 17100, live: true, identifier: 'DL α-terpineol' },
+      { cid: 2244, live: true, identifier: 'aspirin' },
+    ]);
+    expect(requestsFor('DL alpha-terpineol')).toBe(1);
+    expect(requestsFor('DL α-terpineol')).toBe(1);
+    expect(namesSent()).toHaveLength(3);
+    expectNotice(
+      result,
+      `1 of 2 identifier(s) matched only as written: DL α-terpineol (nothing found for "DL alpha-terpineol"). ${READ_AS_LATIN}`,
+    );
+    expect(textOf(result)).not.toContain('looked up as');
+  });
+
+  it('names both spellings of a name neither finds, keeping unresolvedIdentifiers as sent', async () => {
+    routeIdentifiers({ 'interferon-alpha': noCid, 'interferon-α': noCid, ghost: noCid });
+
+    const result = await runToolContract(searchCompounds, nameBatch(['interferon-α', 'ghost']));
+
+    expect(result.structuredContent).toMatchObject({
+      results: [],
+      unresolvedIdentifiers: ['interferon-α', 'ghost'],
+    });
+    expect(namesSent()).toHaveLength(3);
+    expectNotice(
+      result,
+      `2 of 2 identifier(s) did not resolve to a CID: interferon-α (looked up as "interferon-alpha", then as written), ghost. ${SPELLING_ADVICE}`,
+    );
+  });
+
+  it('counts CID 0 for the spelled-out name as nothing found', async () => {
+    routeIdentifiers({ 'beta-x': [0], 'β-x': [702] });
+
+    const result = await runToolContract(searchCompounds, nameBatch(['β-x']));
+
+    expect((result.structuredContent as { results: unknown[] }).results).toEqual([
+      { cid: 702, live: true, identifier: 'β-x' },
+    ]);
+  });
+
+  it('cuts both spellings of a long name in the notice', async () => {
+    const tail = 'n'.repeat(500);
+    routeIdentifiers({ [`beta-${tail}`]: noCid, [`β-${tail}`]: noCid });
+
+    const result = await runToolContract(searchCompounds, nameBatch([`β-${tail}`]));
+
+    expectNotice(
+      result,
+      `1 of 1 identifier(s) did not resolve to a CID: β-${'n'.repeat(98)}… (looked up as "beta-${'n'.repeat(95)}…", then as written). ${SPELLING_ADVICE}`,
+    );
+  });
+
+  it.each([
+    [
+      ['α-tocopherol', 'alpha-tocopherol'],
+      { cid: 14985, live: true, identifier: 'α-tocopherol', lookedUpAs: 'alpha-tocopherol' },
+      'identifiers[0] "α-tocopherol" (looked up as "alpha-tocopherol"), identifiers[1] "alpha-tocopherol" all resolved to CID 14985; the result row echoes only identifiers[0] for it.',
+    ],
+    [
+      ['alpha-tocopherol', 'α-tocopherol'],
+      { cid: 14985, live: true, identifier: 'alpha-tocopherol' },
+      'identifiers[0] "alpha-tocopherol", identifiers[1] "α-tocopherol" (looked up as "alpha-tocopherol") all resolved to CID 14985; the result row echoes only identifiers[0] for it.',
+    ],
+  ])(
+    'looks up %j once each and names the spelling used in the collision notice',
+    async (identifiers, row, notice) => {
+      routeIdentifiers({ 'alpha-tocopherol': [14985] });
+
+      const result = await runToolContract(searchCompounds, nameBatch(identifiers));
+
+      expect((result.structuredContent as { results: unknown[] }).results).toEqual([row]);
+      expect(namesSent()).toEqual(['alpha-tocopherol', 'alpha-tocopherol']);
+      expectNotice(result, notice);
+    },
+  );
+
+  it('keeps input order and one notice when a name needing two lookups collides with a later one', async () => {
+    routeIdentifiers({ ...TERPINEOL, 'alpha-terpineol': [17100], 'gamma-x': noCid, 'γ-x': noCid });
+
+    const result = await runToolContract(
+      searchCompounds,
+      nameBatch(['DL α-terpineol', 'γ-x', 'α-terpineol']),
+    );
+
+    expect((result.structuredContent as { results: unknown[] }).results).toEqual([
+      { cid: 17100, live: true, identifier: 'DL α-terpineol' },
+    ]);
+    expectNotice(
+      result,
+      `1 of 3 identifier(s) did not resolve to a CID: γ-x (looked up as "gamma-x", then as written). ${SPELLING_ADVICE} 1 of 3 identifier(s) matched only as written: DL α-terpineol (nothing found for "DL alpha-terpineol"). ${READ_AS_LATIN} identifiers[0] "DL α-terpineol", identifiers[2] "α-terpineol" (looked up as "alpha-terpineol") all resolved to CID 17100; the result row echoes only identifiers[0] for it.`,
+    );
+  });
+
+  it('spells out a name read from query', async () => {
+    routeIdentifiers(CAROTENE);
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'identifier',
+      identifierType: 'name',
+      query: 'β-carotene',
+    });
+
+    expect((result.structuredContent as { results: unknown[] }).results).toEqual([
+      { cid: 5280489, live: true, identifier: 'β-carotene', lookedUpAs: 'beta-carotene' },
+    ]);
+    expectNotice(
+      result,
+      'Read query "β-carotene" as identifiers[0]; identifier mode takes its lookups in identifiers.',
+    );
+  });
+
+  describe('a failed lookup is never read as a miss', () => {
+    it('fails the batch on a 5xx for the spelled-out name, without looking it up as written', async () => {
+      routeIdentifiers({ 'beta-carotene': unavailable, 'β-carotene': [1] });
+
+      const result = await runToolContract(searchCompounds, nameBatch(['β-carotene']));
+
+      expect(errorOf(result).code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(namesSent()).toEqual(['beta-carotene', 'beta-carotene']);
+    });
+
+    it('fails the batch on a 5xx for the name as written', async () => {
+      routeIdentifiers({ aspirin: [2244], 'interferon-alpha': noCid, 'interferon-α': unavailable });
+
+      const result = await runToolContract(searchCompounds, nameBatch(['aspirin', 'interferon-α']));
+
+      expect(errorOf(result).code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(requestsFor('interferon-α')).toBe(2);
+    });
+
+    it('sets a name PubChem rejects spelled out aside, without looking it up as written', async () => {
+      routeIdentifiers({ aspirin: [2244], 'beta-\ncarotene': unreadable });
+
+      const result = await runToolContract(searchCompounds, nameBatch(['aspirin', 'β-\ncarotene']));
+
+      expect(result.structuredContent).toMatchObject({
+        results: [{ cid: 2244, identifier: 'aspirin' }],
+        unresolvedIdentifiers: ['β-\ncarotene'],
+      });
+      expect(namesSent()).toEqual(['aspirin', 'beta-\ncarotene']);
+      expectNotice(
+        result,
+        'PubChem could not interpret 1 of 2 identifier(s) as compound names: β-\ncarotene. Check that identifierType="name" matches the identifier form.',
+      );
+    });
+
+    it.each([
+      ['spelled out', { 'beta-x': unreadable }],
+      ['as written', { 'beta-x': noCid, 'β-x': unreadable }],
+    ])('fails a batch whose only name is rejected %s as identifier_rejected', async (_l, table) => {
+      routeIdentifiers(table);
+
+      const result = await runToolContract(searchCompounds, nameBatch(['β-x']));
+
+      const error = errorOf(result);
+      expect(error.data?.reason).toBe('identifier_rejected');
+      expect(error.message).toBe(
+        'PubChem could not interpret any of the 1 identifier(s) as compound names: β-x.',
+      );
+    });
+
+    it.each([
+      ['spelled out', 'beta-x', ['beta-x']],
+      ['as written', 'β-x', ['beta-x', 'β-x']],
+    ])(
+      'ends the call as RequestCancelled when the caller cancels during the lookup %s',
+      async (_label, hanging, sent) => {
+        const controller = new AbortController();
+        fetchMock.mockImplementation(async (input, init) => {
+          const name = decodeURIComponent(
+            /\/compound\/name\/([^/]+)\/cids\/JSON$/.exec(String(input))?.[1] ?? '',
+          );
+          if (name !== hanging) return answer(noCid);
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+              once: true,
+            });
+            controller.abort('the caller went away');
+          });
+        });
+
+        const result = await runToolContract(searchCompounds, nameBatch(['β-x']), {
+          context: { signal: controller.signal },
+        });
+
+        expect(errorOf(result).code).toBe(JsonRpcErrorCode.RequestCancelled);
+        expect(namesSent()).toEqual(sent);
+      },
+    );
+  });
+
+  describe('input with nothing to spell out is left alone', () => {
+    it('sends a name with no Greek letter once, as written, and answers as before', async () => {
+      routeIdentifiers({
+        'alpha-pinene': [6654],
+        'Café ß-x': noCid,
+        阿司匹林: [2244],
+        'ɑ-ά': noCid,
+      });
+
+      const identifiers = ['alpha-pinene', 'Café ß-x', '阿司匹林', 'ɑ-ά'];
+      const result = await runToolContract(searchCompounds, nameBatch(identifiers));
+
+      const notice = `2 of 4 identifier(s) did not resolve to a CID: Café ß-x, ɑ-ά. ${SPELLING_ADVICE}`;
+      expect(result.structuredContent).toEqual({
+        results: [
+          { cid: 6654, live: true, identifier: 'alpha-pinene' },
+          { cid: 2244, live: true, identifier: '阿司匹林' },
+        ],
+        unresolvedIdentifiers: ['Café ß-x', 'ɑ-ά'],
+        searchType: 'identifier',
+        totalFound: 2,
+        offset: 0,
+        notice,
+      });
+      expect(result.content[0]).toEqual({
+        type: 'text',
+        text: 'CIDs: 6654 (live) (`alpha-pinene`), 2244 (live) (`阿司匹林`)\nUnresolved identifiers (2): `Café ß-x`, `ɑ-ά`',
+      });
+      expect(readBlockquotes(textOf(result)).at(-1)).toBe(notice);
+      expect(namesSent()).toEqual(identifiers);
+    });
+
+    it.each([
+      ['smiles', 'Cβ', 'Cβ'],
+      ['inchi', 'InChI=1S/β', 'InChI=1S/β'],
+      ['inchikey', 'aβ-N', 'AΒ-N'],
+    ] as const)('sends a Greek letter in %s input once, as before', async (type, id, sent) => {
+      routeIdentifiers({ [sent]: noCid });
+
+      const result = await runToolContract(searchCompounds, {
+        searchType: 'identifier',
+        identifierType: type,
+        identifiers: [id],
+      });
+
+      expect(noticeOf(result)).toContain(`did not resolve to a CID: ${sent}. `);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
 describe('identifier batch — full InChI strings (#80)', () => {
   const ASPIRIN = 'InChI=1S/C9H8O4/c1-6(10)13-8-5-3-2-4-7(8)9(11)12/h2-5H,1H3,(H,11,12)';
   const ASPIRIN_NONSTANDARD = 'InChI=1/C9H8O4/c1-6(10)13-8-5-3-2-4-7(8)9(11)12/h2-5H,1H3,(H,11,12)';

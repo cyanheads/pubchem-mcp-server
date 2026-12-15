@@ -366,6 +366,78 @@ describe('searchAssays caller-text framing (#74)', () => {
   });
 });
 
+describe('searchAssays Greek letters in a protein name (#129)', () => {
+  // PubChem lists 1,596 assays for proteinname "beta-lactamase" and none for "β-lactamase"
+  // (2026-12-14).
+  const searchName = (targetQuery: string, extra: Record<string, unknown> = {}) =>
+    runToolContract(searchAssays, { targetType: 'proteinname', targetQuery, ...extra });
+  const textOf = (result: Awaited<ReturnType<typeof searchName>>) =>
+    result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+
+  it('searches the spelled-out name once, and says so beside the query as sent', async () => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce([584, 585]);
+
+    const result = await searchName(' β-lactamase ');
+
+    expect(result.structuredContent).toEqual({
+      aids: [584, 585],
+      targetType: 'proteinname',
+      targetQuery: 'β-lactamase',
+      lookedUpAs: 'beta-lactamase',
+      totalFound: 2,
+      offset: 0,
+    });
+    expect(mockClient.searchAssaysByTarget.mock.calls.map(([type, name]) => [type, name])).toEqual([
+      ['proteinname', 'beta-lactamase'],
+    ]);
+    expect(readTrailerValue(textOf(result), 'targetQuery')).toBe('β-lactamase');
+    expect(readTrailerValue(textOf(result), 'lookedUpAs')).toBe('beta-lactamase');
+  });
+
+  it.each([
+    [
+      'no assays matched',
+      [],
+      {},
+      'No assays found for "β-x", looked up as "beta-x" (proteinname). Try a different targetType (e.g. switch from proteinname to genesymbol) or verify the identifier spelling. genesymbol takes the official gene symbol, e.g. "PTGS2" rather than "COX-2".',
+    ],
+    [
+      'the offset is past the end',
+      [1, 2, 3],
+      { offset: 10 },
+      'offset 10 is past the 3 AID(s) found for "β-x", looked up as "beta-x". Pass an offset below 3.',
+    ],
+  ])('names both spellings in the notice when %s', async (_label, aids, extra, notice) => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce(aids);
+
+    const result = await searchName('β-x', extra);
+
+    expect(result.structuredContent).toMatchObject({ lookedUpAs: 'beta-x', notice });
+    expect(readBlockquotes(textOf(result))).toEqual([notice]);
+    expect(mockClient.searchAssaysByTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['proteinname', 'beta-lactamase', 'beta-lactamase'],
+    ['genesymbol', 'PPARγ', 'PPARγ'],
+    ['proteinaccession', 'p00533β', 'P00533Β'],
+  ] as const)('sends a %s of %s as before, with no lookedUpAs', async (targetType, query, sent) => {
+    mockClient.searchAssaysByTarget.mockResolvedValueOnce([1]);
+
+    const result = await runToolContract(searchAssays, { targetType, targetQuery: query });
+
+    expect(result.structuredContent).toEqual({
+      aids: [1],
+      targetType,
+      targetQuery: sent,
+      totalFound: 1,
+      offset: 0,
+    });
+    expect(mockClient.searchAssaysByTarget.mock.calls[0]?.slice(0, 2)).toEqual([targetType, sent]);
+    expect(textOf(result)).not.toContain('lookedUpAs');
+  });
+});
+
 describe('searchAssays rejected target query, through the real client (#81)', () => {
   type ErrorEnvelope = {
     code: number;

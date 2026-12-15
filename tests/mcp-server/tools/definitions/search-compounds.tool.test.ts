@@ -8,7 +8,12 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
-import { expectReadBack, formatBlock, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import {
+  expectReadBack,
+  formatBlock,
+  literalRead,
+  READ_BACK_FUZZ,
+} from '../../../helpers/read-back.js';
 
 const mockClient = {
   searchByName: vi.fn(),
@@ -138,6 +143,23 @@ describe('searchCompounds handler', () => {
 
     expect(mockClient.searchBySmiles).toHaveBeenCalledWith('c1ccccc1', expect.any(AbortSignal));
     expect(mockClient.searchByName).toHaveBeenCalledWith('aspirin', expect.any(AbortSignal));
+  });
+
+  it("runs both lookups of a Greek-lettered name under the call's own signal (#129)", async () => {
+    mockClient.searchByName.mockResolvedValueOnce([]).mockResolvedValueOnce([17100]);
+    const ctx = createMockContext({ errors: searchCompounds.errors });
+    await searchCompounds.handler(
+      searchCompounds.input.parse({
+        searchType: 'identifier',
+        identifierType: 'name',
+        identifiers: ['DL α-terpineol'],
+      }),
+      ctx,
+    );
+
+    const { calls } = mockClient.searchByName.mock;
+    expect(calls.map(([name]) => name)).toEqual(['DL alpha-terpineol', 'DL α-terpineol']);
+    for (const [, signal] of calls) expect(signal).toBe(ctx.signal);
   });
 
   it('searches by formula', async () => {
@@ -532,6 +554,35 @@ describe('searchCompounds content[] reads caller and upstream values back (#88)'
   });
 
   it.each(READ_BACK_FUZZ)(
+    'reads an identifier echo and its lookedUpAs holding %s back as carried (#129)',
+    async (_l, value) => {
+      mockClient.searchByName.mockResolvedValueOnce([2244]);
+
+      const result = await runToolContract(searchCompounds, {
+        searchType: 'identifier',
+        identifierType: 'name',
+        identifiers: [`β${value}β`],
+      });
+
+      expect((result.structuredContent as Content).results).toEqual([
+        {
+          cid: 2244,
+          identifier: `β${value}β`,
+          lookedUpAs: `beta${value}beta`,
+          live: true,
+        },
+      ]);
+      const sent = literalRead(`β${value}β`);
+      const spelled = literalRead(`beta${value}beta`);
+      expect(readCommonMark(formatBlock(result))).toBe(
+        /[\r\n]/.test(value)
+          ? `CIDs: 2244 (live) (\n\n${sent}\n\n, looked up as\n\n${spelled}\n\n)`
+          : `CIDs: 2244 (live) (${sent}, looked up as ${spelled})`,
+      );
+    },
+  );
+
+  it.each(READ_BACK_FUZZ)(
     'reads an identifier echo and a property value holding %s back as sent',
     async (_l, value) => {
       await expectReadBack(async (v) => {
@@ -562,8 +613,9 @@ describe('searchCompounds content[] reads caller and upstream values back (#88)'
     'reads an unresolved and an unprocessed identifier holding %s back as sent',
     async (_l, value) => {
       await expectReadBack(async (v) => {
+        // The lookup drops a name's padding; the row and the lists echo it as sent.
         mockClient.searchByName.mockImplementation(async (name: string) =>
-          name === v ? [] : [Number(name.split('-')[1])],
+          name === v.trim() ? [] : [Number(name.split('-')[1])],
         );
         const result = await runToolContract(searchCompounds, {
           searchType: 'identifier',
