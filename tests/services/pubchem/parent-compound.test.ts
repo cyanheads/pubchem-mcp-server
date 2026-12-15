@@ -185,6 +185,26 @@ describe('parent lookups waiting for the client’s rate limit (#128)', () => {
     ]);
   });
 
+  it('reads a lookup that got no slot within its 8 s as unread, sending no request for it', async () => {
+    // Sixty requests at five a second hold every slot for the first twelve seconds.
+    fetchMock.mockImplementation(async () => Response.json(NO_PARENT, { status: 404 }));
+    const client = new PubChemClient();
+    const others = Array.from({ length: 60 }, (_, i) => client.getDescription(i + 1));
+
+    const read = track(
+      readParents(
+        client,
+        [{ CID: 14219, CovalentUnitCount: 2, Charge: 0 }],
+        new AbortController().signal,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(8_010);
+
+    expect(read.value).toEqual({ parents: new Map(), notLookedUp: [], unread: [14219] });
+    await settle(Promise.all(others));
+    expect(lookedUp()).toEqual([]);
+  });
+
   it('drops a cancelled lookup from the wait, and no other request with it', async () => {
     fetchMock.mockImplementation(statusAndParents);
     const client = new PubChemClient();

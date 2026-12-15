@@ -933,7 +933,7 @@ describe('pubchem_get_summary assay batches through the real client (#120)', () 
 
     it.each([
       ['503, twice', () => new Response('busy', { status: 503 }), 2, 'ServiceUnavailable'],
-      ['400, once', () => fault(400, 'Invalid AID'), 1, undefined],
+      ['400, once', () => fault(400, 'Invalid AID'), 1, 'InvalidParams'],
       ['404 with another fault, once', () => fault(404, 'No CID found'), 1, 'NotFound'],
       ['a 200 with no record list, twice', () => Response.json({}), 2, 'ServiceUnavailable'],
     ] as const)(
@@ -947,7 +947,7 @@ describe('pubchem_get_summary assay batches through the real client (#120)', () 
 
         expect(result.isError).toBe(true);
         const { error } = result.structuredContent as { error: { code: number } };
-        if (code) expect(error.code).toBe(JsonRpcErrorCode[code]);
+        expect(error.code).toBe(JsonRpcErrorCode[code]);
         expect(requestedPaths()).toEqual(Array.from({ length: requests }, () => PATH));
       },
     );

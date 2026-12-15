@@ -30,7 +30,7 @@ export interface ParentRead {
  * Whether a compound is worth a parent lookup: it has several covalent units, or a net charge. A
  * compound of one unit and no charge is left out, which saves the request on most calls and leaves
  * out zwitterions, whose parent can be the lesser record (L-carnitine's is its protonated cation).
- * One PubChem sends neither value for cannot be ruled out, so it is looked up.
+ * One whose row lacks either value cannot be ruled out, so it is looked up.
  */
 const isCandidate = (row: Record<string, unknown>): boolean =>
   row.CovalentUnitCount !== 1 || row.Charge !== 0;
