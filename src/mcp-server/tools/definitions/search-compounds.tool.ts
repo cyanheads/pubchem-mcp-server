@@ -475,7 +475,7 @@ export const searchCompounds = tool('pubchem_search_compounds', {
       .array(z.string())
       .optional()
       .describe(
-        'Identifier-mode only: input identifiers, as sent, that resolved to no CID — PubChem had no match (for a name with Greek letters or superscript digits, neither in plain spelling nor as written), or could not interpret the input as identifierType (the notice says which). Omitted when every identifier resolved and for non-identifier searches.',
+        'Identifier-mode only: input identifiers that resolved to no CID, each as sent but an InChIKey trimmed and uppercased — PubChem had no match (for a name with Greek letters or superscript digits, neither in plain spelling nor as written), or could not interpret the input as identifierType (the notice says which). Omitted when every identifier resolved and for non-identifier searches.',
       ),
     unprocessed: z
       .array(z.string())

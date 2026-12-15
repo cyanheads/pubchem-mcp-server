@@ -848,6 +848,28 @@ describe('pubchem_search_compounds cross-mode fields and padding (#45 regression
     },
   );
 
+  it('returns an unresolved InChIKey as looked up, trimmed and uppercased, and says so in the schema', async () => {
+    fetchMock.mockImplementation(async () =>
+      Response.json(
+        { Fault: { Code: 'PUGREST.NotFound', Message: 'No CID found' } },
+        { status: 404 },
+      ),
+    );
+
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'identifier',
+      identifierType: 'inchikey',
+      identifiers: [' aaaaaaaaaaaaaa-uhfffaoysa-n\n'],
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      unresolvedIdentifiers: ['AAAAAAAAAAAAAA-UHFFFAOYSA-N'],
+    });
+    expect(searchCompounds.output.shape.unresolvedIdentifiers.description).toMatch(
+      /an InChIKey trimmed and uppercased/,
+    );
+  });
+
   it.each([' 22 44 ', ' CCO ', ' -2244 ', ' 2244.0 ', ' 0 ', ' 2147483648 '])(
     'still refuses a CID query of %j before any request, naming it as sent (#126)',
     async (query) => {
