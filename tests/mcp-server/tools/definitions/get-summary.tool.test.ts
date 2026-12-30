@@ -9,12 +9,13 @@ import {
   requestCancelled,
   serviceUnavailable,
 } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
 import type { AssayRecordStatus } from '@/services/pubchem/types.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
 import { expectReadBack, formatBlock, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getAssaySummariesByAid: vi.fn(),

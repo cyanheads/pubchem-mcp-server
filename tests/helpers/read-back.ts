@@ -30,13 +30,13 @@ export const READ_BACK_FUZZ: [string, string][] = [
 /** {@link READ_BACK_FUZZ} without the values that hold a line break. */
 export const ONE_LINE_FUZZ = READ_BACK_FUZZ.filter(([, value]) => !/[\r\n]/.test(value));
 
-/** A value as a CommonMark parse reads it back: CR and CRLF arrive as LF. */
-export const asReadBack = (value: string) => value.replace(/\r\n?/g, '\n');
+/** Fenced code normalizes line endings: CR and CRLF arrive as LF. */
+export const asCodeText = (value: string) => value.replace(/\r\n?/g, '\n');
 
 /** A code literal as a CommonMark parse reads it: a code span, or a fenced block once the value
  * holds a line break. */
 export const literalRead = (value: string) =>
-  /[\r\n]/.test(value) ? `⟨fence:${asReadBack(value)}⟩` : `⟨code_inline:${value}⟩`;
+  /[\r\n]/.test(value) ? `⟨fence:${asCodeText(value)}⟩` : `⟨code_inline:${value}⟩`;
 
 /** The format block of a tool result: `content[0]`, which the enrichment trailer follows. */
 export const formatBlock = (result: Awaited<ReturnType<typeof runToolContract>>) =>
@@ -58,6 +58,6 @@ export async function expectReadBack(
   const baseline = readCommonMark(await render(placeholder));
   expect(baseline).toContain(allowEscapedText ? placeholder : literalRead(placeholder));
   let swapped = baseline.split(literalRead(placeholder)).join(literalRead(expected));
-  if (allowEscapedText) swapped = swapped.split(placeholder).join(asReadBack(expected));
+  if (allowEscapedText) swapped = swapped.split(placeholder).join(expected);
   expect(readCommonMark(await render(value))).toBe(swapped);
 }

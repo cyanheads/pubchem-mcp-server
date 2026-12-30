@@ -4,7 +4,7 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
@@ -14,6 +14,7 @@ import {
   literalRead,
   READ_BACK_FUZZ,
 } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   searchByName: vi.fn(),

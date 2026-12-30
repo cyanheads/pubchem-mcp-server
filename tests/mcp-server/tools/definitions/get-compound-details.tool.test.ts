@@ -4,7 +4,7 @@
  */
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundDetails } from '@/mcp-server/tools/definitions/get-compound-details.tool.js';
 import { readBlockquotes, readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
@@ -18,6 +18,7 @@ import {
 } from '../../../helpers/pubchem-parent.js';
 import { answerStatus } from '../../../helpers/pubchem-status.js';
 import { formatBlock } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getProperties: vi.fn(),

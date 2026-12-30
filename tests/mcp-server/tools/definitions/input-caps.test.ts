@@ -11,7 +11,6 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, validationError } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBioactivity } from '@/mcp-server/tools/definitions/get-bioactivity.tool.js';
 import { getCompoundDetails } from '@/mcp-server/tools/definitions/get-compound-details.tool.js';
@@ -27,6 +26,7 @@ import {
 import { searchAssays } from '@/mcp-server/tools/definitions/search-assays.tool.js';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { MAX_CID } from '@/services/pubchem/types.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getAssayCidPage: vi.fn(),

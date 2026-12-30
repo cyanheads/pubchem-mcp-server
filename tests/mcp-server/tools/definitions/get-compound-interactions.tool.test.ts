@@ -3,17 +3,13 @@
  * @module mcp-server/tools/definitions/get-compound-interactions.test
  */
 
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundInteractions } from '@/mcp-server/tools/definitions/get-compound-interactions.tool.js';
 import type { InteractionEntry } from '@/services/pubchem/types.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
-import {
-  asReadBack,
-  formatBlock,
-  ONE_LINE_FUZZ,
-  READ_BACK_FUZZ,
-} from '../../../helpers/read-back.js';
+import { formatBlock, ONE_LINE_FUZZ, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getInteractions: vi.fn(),
@@ -441,7 +437,7 @@ describe('getCompoundInteractions renders upstream text as itself (#88)', () => 
         entry('Lepirudin', SENTINEL),
       );
 
-      expect(readCommonMark(text)).toBe(baselineRead.replaceAll(SENTINEL, () => asReadBack(value)));
+      expect(readCommonMark(text)).toBe(baselineRead.replaceAll(SENTINEL, () => value));
     },
   );
 
@@ -585,7 +581,7 @@ describe('getCompoundInteractions — patent-cooccurrence entries (#112)', () =>
 
       expect(baselineRead).toContain(`⟨blockquote_open⟩\n\n${SENTINEL}\n\n⟨blockquote_close⟩`);
       expect(readCommonMark(await render(withTitle(value)))).toBe(
-        baselineRead.replaceAll(SENTINEL, () => asReadBack(value)),
+        baselineRead.replaceAll(SENTINEL, () => value),
       );
     },
   );
@@ -601,7 +597,7 @@ describe('getCompoundInteractions — patent-cooccurrence entries (#112)', () =>
 
       expect(baselineRead).toContain(`id: ⟨code_inline:US-1-A⟩ · grantDate: ${SENTINEL}`);
       expect(readCommonMark(await render(dated(value)))).toBe(
-        baselineRead.replaceAll(SENTINEL, () => asReadBack(value)),
+        baselineRead.replaceAll(SENTINEL, () => value),
       );
     },
   );

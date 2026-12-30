@@ -7,13 +7,13 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
 import {
   dedupeProperties,
   propertyNameSchema,
 } from '@/mcp-server/tools/definitions/property-names.js';
 import { COMPOUND_PROPERTIES } from '@/services/pubchem/types.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const propertiesSchema = z.array(propertyNameSchema);
 

@@ -10,13 +10,13 @@
 
 import type { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
 import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
 import { hangUntilAborted, track } from '../../../helpers/fake-timer-fetch.js';
 import { readFixture, readJsonFixture } from '../../../helpers/fixtures.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 

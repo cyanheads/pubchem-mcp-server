@@ -12,6 +12,7 @@ import {
   renderNotice,
 } from '@/mcp-server/tools/definitions/untrusted-text.js';
 import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
+import { asCodeText } from '../../../helpers/read-back.js';
 
 describe('clipEcho', () => {
   it('passes a 100-code-point value through as written', () => {
@@ -75,9 +76,6 @@ const READ_BACK_FUZZ: [string, string][] = [
   ['closing hash', 'abc #'],
 ];
 
-/** A value as a CommonMark parse reads it back: CR and CRLF arrive as LF. */
-const asReadBack = (value: string) => value.replace(/\r\n?/g, '\n');
-
 describe.each([
   ['quoteData', quoteData],
   ['renderNotice', renderNotice],
@@ -89,10 +87,9 @@ describe.each([
   });
 
   it.each(READ_BACK_FUZZ)('reads %s back as written, adding no construct', (_label, value) => {
-    const text = asReadBack(value);
     // One quote holding one paragraph of plain text: any other node is named in the read.
     expect(readCommonMark(quote(value))).toBe(
-      ['⟨blockquote_open⟩', ...(text === '' ? [] : [text]), '⟨blockquote_close⟩'].join('\n\n'),
+      ['⟨blockquote_open⟩', ...(value === '' ? [] : [value]), '⟨blockquote_close⟩'].join('\n\n'),
     );
   });
 
@@ -229,7 +226,7 @@ describe('literalData', () => {
   it.each(READ_BACK_FUZZ)('reads %s back as written after a label', (_label, value) => {
     const label = '⟨strong⟩SMILES:⟨/strong⟩';
     const expected = /[\r\n]/.test(value)
-      ? `${label}\n\n⟨fence:${asReadBack(value)}⟩\n\n(next)`
+      ? `${label}\n\n⟨fence:${asCodeText(value)}⟩\n\n(next)`
       : `${label} ${value === '' ? '' : `⟨code_inline:${value}⟩`} (next)`;
     expect(readCommonMark(`**SMILES:** ${literalData(value)} (next)`)).toBe(expected);
   });

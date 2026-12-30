@@ -3,16 +3,17 @@
  * @module mcp-server/tools/definitions/get-compound-details-extended.test
  */
 
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundDetails } from '@/mcp-server/tools/definitions/get-compound-details.tool.js';
 import { readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
 import {
-  asReadBack,
+  asCodeText,
   formatBlock,
   literalRead,
   READ_BACK_FUZZ,
 } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getProperties: vi.fn(),
@@ -964,9 +965,7 @@ function meshListRead(classes: MeshClass[]): string {
     '⟨bullet_list_open⟩',
     ...classes.flatMap(({ name, description }) => [
       '⟨list_item_open⟩',
-      description === ''
-        ? `⟨strong⟩${asReadBack(name)}⟨/strong⟩`
-        : `⟨strong⟩${asReadBack(name)}:⟨/strong⟩ ${asReadBack(description)}`,
+      description === '' ? `⟨strong⟩${name}⟨/strong⟩` : `⟨strong⟩${name}:⟨/strong⟩ ${description}`,
       '⟨list_item_close⟩',
     ]),
     '⟨bullet_list_close⟩',
@@ -1048,7 +1047,7 @@ describe('getCompoundDetails content[] renders copy-back values as code literals
       expect(sc.compounds[0]!.synonyms).toEqual([value, 'aspirin']);
 
       const text = textOf(result);
-      const read = asReadBack(value);
+      const read = asCodeText(value);
       for (const label of LABELS) expect(readTrailerValue(text, label), label).toBe(read);
       // readTrailerValue unwraps a code span, so it reads escaped text the same: each label is
       // followed by the literal itself — a span on its line, or a fenced block after it.
@@ -1134,11 +1133,10 @@ describe('getCompoundDetails content[] escapes other upstream text (#88)', () =>
       expect(sc.compounds[0]!.descriptions![0]!.source).toBe(value);
 
       const read = readCommonMark(textOf(result));
-      const v = asReadBack(value);
-      expect(read).toContain(`⟨strong⟩MW:⟨/strong⟩ ${v} g/mol`);
-      expect(read).toContain(`⟨strong⟩Descriptors:⟨/strong⟩ XLogP: ${v}`);
-      expect(read).toContain(`⟨strong⟩Description (${v}):⟨/strong⟩`);
-      expect(read).toContain(classificationRead(v));
+      expect(read).toContain(`⟨strong⟩MW:⟨/strong⟩ ${value} g/mol`);
+      expect(read).toContain(`⟨strong⟩Descriptors:⟨/strong⟩ XLogP: ${value}`);
+      expect(read).toContain(`⟨strong⟩Description (${value}):⟨/strong⟩`);
+      expect(read).toContain(classificationRead(value));
     },
   );
 });

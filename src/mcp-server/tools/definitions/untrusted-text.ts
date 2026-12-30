@@ -73,7 +73,7 @@ export function clipEcho(value: string): string {
 /**
  * Frame upstream prose as a markdown blockquote — an explicit "quoted data" boundary distinct
  * from server-authored instructions — that a CommonMark parse reads back as one paragraph holding
- * exactly `text`, CR and CRLF read as LF. The text goes through `escapeMarkdownInline` whole, so
+ * exactly `text`, including CR and CRLF. The text goes through `escapeMarkdownInline` whole, so
  * no line can open a heading (setext included), list, quote, code block, link, or emphasis, and
  * each line break is a hard break; every output line is then prefixed `> `. The escaper writes
  * edge whitespace as references and puts a hard-break backslash on every line it continues, so

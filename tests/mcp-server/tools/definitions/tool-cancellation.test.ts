@@ -7,7 +7,6 @@
  * @module tests/mcp-server/tools/definitions/tool-cancellation.test
  */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBioactivity } from '@/mcp-server/tools/definitions/get-bioactivity.tool.js';
 import { getCompound3dStructure } from '@/mcp-server/tools/definitions/get-compound-3d-structure.tool.js';
@@ -20,6 +19,7 @@ import { getSummary } from '@/mcp-server/tools/definitions/get-summary.tool.js';
 import { searchAssays } from '@/mcp-server/tools/definitions/search-assays.tool.js';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 

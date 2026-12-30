@@ -3,17 +3,13 @@
  * @module mcp-server/tools/definitions/get-bioactivity.test
  */
 
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBioactivity } from '@/mcp-server/tools/definitions/get-bioactivity.tool.js';
 import type { AssaySummary, BioactivityRow } from '@/services/pubchem/types.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
-import {
-  asReadBack,
-  formatBlock,
-  ONE_LINE_FUZZ,
-  READ_BACK_FUZZ,
-} from '../../../helpers/read-back.js';
+import { formatBlock, ONE_LINE_FUZZ, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getAssaySummary: vi.fn(),
@@ -457,7 +453,7 @@ describe('getBioactivity renders upstream text as itself (#88)', () => {
         rowHolding(SENTINEL, 'P35354'),
       );
 
-      expect(readCommonMark(text)).toBe(baselineRead.replaceAll(SENTINEL, () => asReadBack(value)));
+      expect(readCommonMark(text)).toBe(baselineRead.replaceAll(SENTINEL, () => value));
     },
   );
 

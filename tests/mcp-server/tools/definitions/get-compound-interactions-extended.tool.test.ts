@@ -4,11 +4,12 @@
  * @module mcp-server/tools/definitions/get-compound-interactions-extended.test
  */
 
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundInteractions } from '@/mcp-server/tools/definitions/get-compound-interactions.tool.js';
 import type { InteractionEntry } from '@/services/pubchem/types.js';
 import { readBlockquotes, readTrailerValue } from '../../../helpers/commonmark.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getInteractions: vi.fn(),

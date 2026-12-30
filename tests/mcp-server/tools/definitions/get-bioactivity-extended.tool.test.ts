@@ -5,11 +5,12 @@
 
 import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBioactivity } from '@/mcp-server/tools/definitions/get-bioactivity.tool.js';
 import type { AssaySummary, BioactivityRow } from '@/services/pubchem/types.js';
 import { readBlockquotes, readTrailerValue } from '../../../helpers/commonmark.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getAssaySummary: vi.fn(),
@@ -966,10 +967,26 @@ describe('getBioactivity assay type and PubMed IDs (#79)', () => {
     expect(result.structuredContent).toMatchObject({ assayTypeFilter: 'confirmatory' });
   });
 
+  it.each(['Confirmatory', ' CONFIRMATORY '])(
+    'applies the repaired assay type %j',
+    async (type) => {
+      serveAssayTable(table);
+      const result = await runToolContract<Parameters<typeof runToolContract>[0]>(getBioactivity, {
+        cid: 2244,
+        assayType: [type],
+      });
+      expect(result.structuredContent).toMatchObject({
+        assayTypeFilter: 'confirmatory',
+        results: [{ aid: 1 }],
+      });
+      expect(readTrailerValue(textOf(result), 'assayTypeFilter')).toBe('confirmatory');
+      expect(textOf(result)).toContain('**AID 1**');
+    },
+  );
+
   it.each([
     ['an empty list', { cid: 2244, assayType: [] }],
     ['a value outside the four types', { cid: 2244, assayType: ['primary'] }],
-    ['a capitalized value', { cid: 2244, assayType: ['Confirmatory'] }],
   ])('rejects %s', async (_label, input) => {
     const result = await runToolContract(getBioactivity, input as never);
 

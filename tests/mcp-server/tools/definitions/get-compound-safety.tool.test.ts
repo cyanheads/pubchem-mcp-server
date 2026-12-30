@@ -4,11 +4,12 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundSafety } from '@/mcp-server/tools/definitions/get-compound-safety.tool.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
-import { asReadBack, formatBlock, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import { formatBlock, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getSafetyData: vi.fn(),
@@ -438,9 +439,7 @@ describe('getCompoundSafety renders GHS text as itself (#88)', () => {
       ]);
       // The plain-word render read back, the value standing where the word stood: any construct
       // the value opened, and any character it lost, shows as a difference.
-      const expected = readCommonMark(formatBlock(baseline)).replaceAll(SENTINEL, () =>
-        asReadBack(value),
-      );
+      const expected = readCommonMark(formatBlock(baseline)).replaceAll(SENTINEL, () => value);
       expect(readCommonMark(formatBlock(result))).toBe(expected);
     },
   );

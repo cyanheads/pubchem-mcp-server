@@ -4,10 +4,11 @@
  */
 
 import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchAssays } from '@/mcp-server/tools/definitions/search-assays.tool.js';
 import { readBlockquotes, readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   filterAssaysByType: vi.fn(),
@@ -361,7 +362,7 @@ describe('searchAssays caller-text framing (#74)', () => {
     expect(targetQuery).toBe(value);
     const text = textOf(result);
     expect(readTrailerValue(text, 'targetQuery')).toBe(value.replace(/\r\n?/g, '\n'));
-    expect(readBlockquotes(text)).toEqual([notice?.replace(/\r\n?/g, '\n')]);
+    expect(readBlockquotes(text)).toEqual([notice]);
     expect((result.content[0] as { text: string }).text).toBe('No assays returned.');
   });
 });

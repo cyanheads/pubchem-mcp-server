@@ -3,11 +3,12 @@
  * @module mcp-server/tools/definitions/get-compound-xrefs.test
  */
 
-import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundXrefs } from '@/mcp-server/tools/definitions/get-compound-xrefs.tool.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
 import { formatBlock, ONE_LINE_FUZZ } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getXrefs: vi.fn(),

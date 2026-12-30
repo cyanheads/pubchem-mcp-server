@@ -4,7 +4,7 @@
  */
 
 import { JsonRpcErrorCode, notFound } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompound3dStructure } from '@/mcp-server/tools/definitions/get-compound-3d-structure.tool.js';
 import { readCommonMark } from '../../../helpers/commonmark.js';
@@ -17,12 +17,8 @@ import {
   parentRecord,
   parentRequests,
 } from '../../../helpers/pubchem-parent.js';
-import {
-  asReadBack,
-  formatBlock,
-  ONE_LINE_FUZZ,
-  READ_BACK_FUZZ,
-} from '../../../helpers/read-back.js';
+import { formatBlock, ONE_LINE_FUZZ, READ_BACK_FUZZ } from '../../../helpers/read-back.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const mockClient = {
   getSdf3d: vi.fn(),
@@ -714,7 +710,7 @@ describe('getCompound3dStructure renders upstream text as itself (#88)', () => {
       ).text;
 
     expect(readCommonMark(render(value))).toBe(
-      readCommonMark(render(SENTINEL)).replaceAll(SENTINEL, () => asReadBack(value)),
+      readCommonMark(render(SENTINEL)).replaceAll(SENTINEL, () => value),
     );
   });
 
