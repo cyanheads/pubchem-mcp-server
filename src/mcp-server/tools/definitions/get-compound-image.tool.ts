@@ -10,7 +10,8 @@ import { MAX_CID } from '@/services/pubchem/types.js';
 
 export const getCompoundImage = tool('pubchem_get_compound_image', {
   title: 'Get Compound Image',
-  description: 'Fetch a 2D structure diagram (PNG image) for a compound by CID.',
+  description:
+    'Fetch a 2D structure diagram for a compound by CID. Read the PNG from the image block in content and its dimensions from structuredContent.',
   annotations: {
     readOnlyHint: true,
     idempotentHint: true,
@@ -30,7 +31,6 @@ export const getCompoundImage = tool('pubchem_get_compound_image', {
   }),
   output: z.object({
     cid: z.number().describe('PubChem Compound ID.'),
-    imageBase64: z.string().describe('Base64-encoded PNG image data.'),
     mimeType: z.string().describe('MIME type — always "image/png".'),
     width: z.number().describe('Image width in pixels.'),
     height: z.number().describe('Image height in pixels.'),
@@ -51,13 +51,14 @@ export const getCompoundImage = tool('pubchem_get_compound_image', {
     const client = getPubChemClient();
     const buffer = await client.getImage(input.cid, input.size, ctx.signal);
     const dim = input.size === 'small' ? 100 : 300;
+    const mimeType = 'image/png';
 
+    ctx.content.image(Buffer.from(buffer).toString('base64'), mimeType);
     ctx.log.info('Image fetched', { cid: input.cid, size: input.size, bytes: buffer.byteLength });
 
     return {
       cid: input.cid,
-      imageBase64: Buffer.from(buffer).toString('base64'),
-      mimeType: 'image/png',
+      mimeType,
       width: dim,
       height: dim,
     };
@@ -65,10 +66,9 @@ export const getCompoundImage = tool('pubchem_get_compound_image', {
 
   format(result) {
     return [
-      { type: 'image', data: result.imageBase64, mimeType: result.mimeType },
       {
         type: 'text',
-        text: `2D structure for CID ${result.cid} (${result.width}x${result.height})`,
+        text: `2D structure for CID ${result.cid} (${result.width}x${result.height}, ${result.mimeType})`,
       },
     ];
   },

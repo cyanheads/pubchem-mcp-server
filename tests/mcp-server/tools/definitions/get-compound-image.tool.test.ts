@@ -1,67 +1,99 @@
 /**
- * @fileoverview Tests for get-compound-image tool.
+ * @fileoverview Compound image wire contract, from the PUG REST response through MCP formatting.
  * @module mcp-server/tools/definitions/get-compound-image.test
  */
 
-import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCompoundImage } from '@/mcp-server/tools/definitions/get-compound-image.tool.js';
+import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
-const mockClient = {
-  getImage: vi.fn(),
-};
-
-vi.mock('@/services/pubchem/pubchem-client.js', () => ({
-  getPubChemClient: () => mockClient,
-}));
+const fetchImage = vi.fn<typeof fetch>();
 
 beforeEach(() => {
-  vi.resetAllMocks();
+  initPubChemClient();
+  vi.stubGlobal('fetch', fetchImage.mockReset().mockRejectedValue(new Error('Unexpected fetch')));
 });
 
-describe('getCompoundImage handler', () => {
-  it('fetches large image by default', async () => {
-    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
-    mockClient.getImage.mockResolvedValueOnce(pngBytes);
-    const ctx = createMockContext({ errors: getCompoundImage.errors });
-    const input = getCompoundImage.input.parse({ cid: 2244 });
-    const result = await getCompoundImage.handler(input, ctx);
-
-    expect(result.cid).toBe(2244);
-    expect(result.mimeType).toBe('image/png');
-    expect(result.width).toBe(300);
-    expect(result.height).toBe(300);
-    expect(result.imageBase64).toBe(Buffer.from(pngBytes).toString('base64'));
-    expect(mockClient.getImage).toHaveBeenCalledWith(2244, 'large', expect.any(AbortSignal));
-  });
-
-  it('fetches small image when specified', async () => {
-    const pngBytes = new Uint8Array([0x89]).buffer;
-    mockClient.getImage.mockResolvedValueOnce(pngBytes);
-    const ctx = createMockContext({ errors: getCompoundImage.errors });
-    const input = getCompoundImage.input.parse({ cid: 2244, size: 'small' });
-    const result = await getCompoundImage.handler(input, ctx);
-
-    expect(result.width).toBe(100);
-    expect(result.height).toBe(100);
-    expect(mockClient.getImage).toHaveBeenCalledWith(2244, 'small', expect.any(AbortSignal));
-  });
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
-describe('getCompoundImage format', () => {
-  it('returns image block and text caption', () => {
-    const blocks = getCompoundImage.format!({
-      cid: 2244,
-      imageBase64: 'aWJhc2U2NA==',
+describe('getCompoundImage', () => {
+  it.each([{ cid: 0 }, { cid: -1 }, { cid: 2.5 }, { cid: 2244, size: 'medium' }])(
+    'rejects %j before calling PubChem',
+    async (args) => {
+      const result = await runToolContract<Parameters<typeof runToolContract>[0]>(
+        getCompoundImage,
+        args,
+      );
+      expect(result.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+      });
+      expect(fetchImage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [{ cid: 2244 }, 'large', 300],
+    [{ cid: 2519, size: 'large' }, 'large', 300],
+    [{ cid: 702, size: 'small' }, 'small', 100],
+  ] as const)('returns one PNG with its caption for %j', async (args, size, dimension) => {
+    const header = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    fetchImage.mockResolvedValueOnce(
+      new Response(header, { headers: { 'Content-Type': 'image/png' } }),
+    );
+    const result = await runToolContract(getCompoundImage, args);
+    expect(fetchImage).toHaveBeenCalledTimes(1);
+    expect(String(fetchImage.mock.calls[0]?.[0])).toBe(
+      `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/${args.cid}/PNG?image_size=${size}`,
+    );
+    expect(fetchImage.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(result.content).toEqual([
+      { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+      {
+        type: 'text',
+        text: `2D structure for CID ${args.cid} (${dimension}x${dimension}, image/png)`,
+      },
+    ]);
+    expect(result.structuredContent).toEqual({
+      cid: args.cid,
       mimeType: 'image/png',
-      width: 300,
-      height: 300,
+      width: dimension,
+      height: dimension,
     });
-    expect(blocks).toHaveLength(2);
-    expect(blocks[0]!.type).toBe('image');
-    expect(blocks[1]!.type).toBe('text');
-    const text = (blocks[1]! as { type: 'text'; text: string }).text;
-    expect(text).toContain('CID 2244');
-    expect(text).toContain('300x300');
+  });
+
+  it('advertises only image metadata in the output schema', () => {
+    expect(Object.keys(getCompoundImage.output.shape).sort()).toEqual([
+      'cid',
+      'height',
+      'mimeType',
+      'width',
+    ]);
+  });
+
+  it('returns cid_not_found and a recovery hint without an image for a missing CID', async () => {
+    fetchImage.mockResolvedValueOnce(
+      Response.json(
+        { Fault: { Code: 'PUGREST.NotFound', Message: 'No CID found' } },
+        { status: 404 },
+      ),
+    );
+    const result = await runToolContract(getCompoundImage, { cid: 999999999 });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.NotFound,
+        data: {
+          reason: 'cid_not_found',
+          recovery: { hint: expect.stringContaining('pubchem_search_compounds') },
+        },
+      },
+    });
+    expect(result.content).toEqual([
+      { type: 'text', text: expect.stringContaining('pubchem_search_compounds') },
+    ]);
   });
 });
