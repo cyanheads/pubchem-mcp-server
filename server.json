@@ -6,7 +6,7 @@
     "url": "https://github.com/cyanheads/pubchem-mcp-server",
     "source": "github"
   },
-  "version": "0.9.3",
+  "version": "0.10.0",
   "remotes": [
     {
       "type": "streamable-http",
@@ -19,7 +19,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/pubchem-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.9.3",
+      "version": "0.10.0",
       "environmentVariables": [
         {
           "name": "PUBCHEM_INFER_SEARCH_TYPE",
@@ -45,7 +45,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/pubchem-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.9.3",
+      "version": "0.10.0",
       "environmentVariables": [
         {
           "name": "PUBCHEM_INFER_SEARCH_TYPE",

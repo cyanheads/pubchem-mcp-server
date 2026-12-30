@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.10.0](changelog/0.10.x/0.10.0.md) — 2026-12-29 · ⚠️ Breaking
+
+Compound searches accept a name or CAS number without a search mode and check printed ions against PubChem’s formula and charge. Image calls return the PNG once in the image block.
+
 ## [0.9.3](changelog/0.9.x/0.9.3.md) — 2026-12-15
 
 pubchem_get_compound_details, the compound resource, and the 3D tool's no_3d_structure error report parentCid for salts, mixtures, and ions. pubchem_get_summary pages an assay's targets with targetOffset. Greek letters and superscript digits in compound and protein names are put in plain spelling before the lookup.

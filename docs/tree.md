@@ -1,6 +1,6 @@
 # pubchem-mcp-server - Directory Structure
 
-Generated on: 2026-12-30 06:47:17
+Generated on: 2026-12-30 07:23:54
 
 ```text
 pubchem-mcp-server/
@@ -25,6 +25,7 @@ pubchem-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.10.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
