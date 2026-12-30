@@ -1,6 +1,6 @@
 # pubchem-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 06:11:13
+Generated on: 2026-12-30 06:47:17
 
 ```text
 pubchem-mcp-server/
@@ -140,7 +140,6 @@ pubchem-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   ├── split-changelog.ts
 │   └── tree.ts
@@ -148,6 +147,8 @@ pubchem-mcp-server/
 │   └── pubchem-guide/
 │       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── server-config.ts
 │   ├── mcp-server/
 │   │   ├── resources/
 │   │   │   └── definitions/
@@ -172,8 +173,11 @@ pubchem-mcp-server/
 │   │           ├── index.ts
 │   │           ├── input-caps.ts
 │   │           ├── name-spelling.ts
+│   │           ├── printed-ion.ts
 │   │           ├── property-names.ts
+│   │           ├── resolve-identifiers.ts
 │   │           ├── search-assays.tool.ts
+│   │           ├── search-by-plain-name.ts
 │   │           ├── search-compounds.tool.ts
 │   │           └── untrusted-text.ts
 │   ├── services/
@@ -189,7 +193,8 @@ pubchem-mcp-server/
 │   │       ├── types.ts
 │   │       ├── unless-failed.ts
 │   │       └── xref-lookup.ts
-│   └── index.ts
+│   ├── index.ts
+│   └── input-handling.ts
 ├── tests/
 │   ├── fixtures/
 │   │   ├── assay-summaries-comment.json
@@ -226,7 +231,8 @@ pubchem-mcp-server/
 │   │   ├── fixtures.ts
 │   │   ├── pubchem-parent.ts
 │   │   ├── pubchem-status.ts
-│   │   └── read-back.ts
+│   │   ├── read-back.ts
+│   │   └── run-tool-contract.ts
 │   ├── mcp-server/
 │   │   ├── resources/
 │   │   │   └── definitions/
@@ -239,12 +245,13 @@ pubchem-mcp-server/
 │   │   │       └── resource-cancellation.test.ts
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── blank-filters.test.ts
+│   │           ├── charge-spelling.tool.test.ts
 │   │           ├── get-bioactivity-extended.tool.test.ts
 │   │           ├── get-bioactivity.tool.test.ts
 │   │           ├── get-compound-3d-structure.tool.test.ts
 │   │           ├── get-compound-details-extended.tool.test.ts
 │   │           ├── get-compound-details.tool.test.ts
-│   │           ├── get-compound-image-extended.tool.test.ts
 │   │           ├── get-compound-image.tool.test.ts
 │   │           ├── get-compound-interactions-extended.tool.test.ts
 │   │           ├── get-compound-interactions.tool.test.ts
@@ -264,6 +271,7 @@ pubchem-mcp-server/
 │   │           ├── search-compounds-contract.tool.test.ts
 │   │           ├── search-compounds-extended.tool.test.ts
 │   │           ├── search-compounds-identifier-batch.tool.test.ts
+│   │           ├── search-compounds-routing.test.ts
 │   │           ├── search-compounds.tool.test.ts
 │   │           ├── tool-cancellation.test.ts
 │   │           ├── tool-input-schemas.test.ts

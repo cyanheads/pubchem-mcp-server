@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.9.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/pubchem-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/pubchem-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/pubchem-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-^1.4.4-f472b6.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.9.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/pubchem-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/pubchem-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/pubchem-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-^1.5.0-f472b6.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -35,7 +35,7 @@ Chemical compounds and bioassays from PubChem. Search compounds by name, formula
 
 | Tool | Description |
 |:---|:---|
-| `pubchem_search_compounds` | Search for compounds by name, SMILES, InChI, InChIKey, formula, substructure, superstructure, 2D similarity (each hit with its Tanimoto score), or accurate mass or molecular weight range, or list the compounds a bioassay found active. |
+| `pubchem_search_compounds` | Search for compounds by name, CAS Registry Number, SMILES, InChI, InChIKey, formula, substructure, superstructure, 2D similarity (each hit with its Tanimoto score), or accurate mass or molecular weight range, or list the compounds a bioassay found active. |
 | `pubchem_get_compound_details` | Get physicochemical properties, patent and literature counts, descriptions, synonyms, drug-likeness, and classification for compounds by CID, with the parent CID of a salt, mixture, or ion. |
 | `pubchem_get_compound_image` | Fetch a 2D structure diagram (PNG) for a compound by CID. |
 | `pubchem_get_compound_3d_structure` | Fetch a 3D conformer (atomic coordinates and bonds) for a compound by CID, its default or a conformer you name, as parsed JSON or raw SDF. |
@@ -67,8 +67,14 @@ The server publishes an agent skill, [`pubchem-guide`](skills/pubchem-guide/SKIL
 
 ### `pubchem_search_compounds` <sub>tool</sub>
 
-- Seven search strategies: identifier (`identifierType` + `identifiers`; name/SMILES/InChI/InChIKey, 25 per call, the rest returned in `unprocessed`; a `query` sent without `identifiers` is read as the one identifier, with a notice; each row carries `live`, false for a CID PubChem marks non-live, and a non-live row the `preferredCid` PubChem prefers in its place, rendered `(live)` or `(non-live; PubChem's preferred record is CID N)`), formula (`formula`, Hill notation, optional `allowOtherElements`), substructure/superstructure and 2D similarity (`query` + `queryType`; similarity threshold 70-100, default 90), assay (`aid`; compounds the bioassay marked active, or every compound tested with `activeOnly: false`), or mass (`massType` of `monoisotopic_mass`, `exact_mass`, or `molecular_weight`, with an inclusive `massMin`/`massMax` window in daltons, where an equal pair matches only a stored value equal to it to every decimal; `exact_mass` differs from `monoisotopic_mass` for Cl- and Br-rich compounds and molecules of about 90 or more carbons). Mass matches come in PubChem's order, not ranked by closeness to a target mass
-- A name's Greek letters are spelled out and its superscript digits made plain before the lookup, as PubChem's names have them (`β-carotene` as `beta-carotene`, `Δ⁹-THC` as `delta9-THC`), and the row's `lookedUpAs` gives the spelling that matched. A name that finds nothing that way is looked up once as written, and the notice asks you to check that match, because PubChem can read a Greek letter as a Latin one (α as a)
+- For a name lookup, send `{"query":"caffeine"}` or `{"identifiers":["ethanol","acetone"]}`. With no `searchType` or fields specific to another mode, the server infers an identifier search and reports its choice in `notice`. An explicit `identifierType` applies to the whole batch. Otherwise each full InChIKey or `InChI=` string uses its own lookup and everything else goes through name search. Set `identifierType: "smiles"` for SMILES, since even a short string like `CCO` can match an unrelated name.
+- With `searchType: "identifier"`, specify `identifierType` (`name`, `cas`, `smiles`, `inchi`, or `inchikey`). Pass up to 25 values in `identifiers`. Extras come back in `unprocessed`. A lone `query` counts as one identifier, even with commas, and gets a notice. When both are present, `identifiers` wins.
+- Both `cas` and `name` look up CAS Registry Numbers among PubChem's deposited names. A hit tells you which compound carries that synonym. It does not verify a registry entry. If the number is missing, try the compound name.
+- Greek letters, superscript digits and superscript charge signs are read in plain text (`β-carotene` as `beta-carotene`, `Δ⁹-THC` as `delta9-THC`, `Ca²⁺` as `Ca2+`). The row's `lookedUpAs` gives the spelling that matched. If the plain spelling misses, the server also tries the original. Check a match found only as written, since PubChem can read a Greek letter as a Latin one (α as a).
+- For a simple ion formula with a printed charge, the search checks composition and charge. Use exact element case, subscripts for atom counts and superscripts for charge. For instance, `CO₃²⁻` resolves as `CO₃(2-)` to carbonate (CID 19660). Ambiguous spellings such as `co²⁺` stay unresolved. Checking the plain, parenthesized and original spellings can take up to three lookups per ion. The server remembers a confirmed miss for the exact spelling for up to 50 seconds.
+- If an ion check fails beside a confirmed hit, `failedIdentifiers` lists the unknown results. Retry entries marked `retryable` separately by name. `totalFoundAtLeast` and page offsets then cover confirmed CIDs only. If no identifier matched and a check failed, the tool returns the upstream error.
+- Identifier rows carry `live` when known. The text shows `(live)` for a current record. When PubChem names a replacement, a non-live record includes `preferredCid` and the text shows `(non-live; PubChem's preferred record is CID N)`.
+- The six other search strategies require `searchType`. Choose `formula` (`formula` in Hill notation, optional `allowOtherElements`), `substructure`, `superstructure` or 2D `similarity` (`query` and `queryType`, similarity threshold 70–100, default 90), `assay` (`aid` for active compounds, `activeOnly: false` for all tested), or `mass` (`massType` of `monoisotopic_mass`, `exact_mass` or `molecular_weight` with an inclusive `massMin`/`massMax` window in daltons). Equal mass bounds require a match to every stored decimal. For Cl- and Br-rich compounds and molecules of about 90 or more carbons, `exact_mass` can differ from `monoisotopic_mass`. PubChem orders the results independently of distance from the target mass.
 - Spaces, tabs, and line breaks around a name, InChIKey, formula, or CID query are ignored, as are a CID query's leading zeros
 - Each similarity hit carries `similarity`, PubChem's own Tanimoto score (0 to 1, three decimals) from the 881-bit `Fingerprint2D` fingerprint. Hits are not ranked by score, so raise `threshold` to narrow to closer analogs; a score of 1 means a fingerprint identical to the query's, not an identical compound (isotopologues and some positional isomers score 1). The fingerprints ride the page's property request, one extra request per page when `properties` is not set (a SMILES query adds one for its own fingerprint, sent alongside); if a lookup made only for scoring fails, the page returns unscored with a retry notice, and a hit or query with no fingerprint (a SMILES PubChem has no record of, for one) goes unscored with the reason in the notice
 - Up to 200 CIDs per page (default 20; a larger `maxResults` is served at 200 and reported in `cappedInputs`); `offset` pages identifier, assay, and mass searches to the end of their matches, and formula, substructure, superstructure, and similarity searches to 10,000 (deeper fails with `offset_ceiling_exceeded`). A mass search counts and pages at most 1,000,000 matches, reported as `totalFoundAtLeast` with a notice to narrow the window. Optional `properties` saves a follow-up `pubchem_get_compound_details` call, and takes `SMILES`, `ConnectivitySMILES`, and the opt-in `PatentCount`, `PatentFamilyCount`, and `LiteratureCount` as the details tool does
@@ -89,7 +95,7 @@ The server publishes an agent skill, [`pubchem-guide`](skills/pubchem-guide/SKIL
 ### `pubchem_get_compound_image` <sub>tool</sub>
 
 - Single CID; `size` is `"small"` (100x100) or `"large"` (300x300, default)
-- Returns base64-encoded PNG plus width/height
+- Read the base64 PNG from the `image` block's `data` in `content[]`. The caption follows it. `structuredContent` carries `cid`, `mimeType`, `width` and `height`. Clients that read `structuredContent.imageBase64` should use the image block instead.
 - Typed `cid_not_found` error when PubChem has no record for the CID
 
 ---
@@ -149,7 +155,7 @@ The server publishes an agent skill, [`pubchem-guide`](skills/pubchem-guide/SKIL
 
 ### `pubchem_search_assays` <sub>tool</sub>
 
-- Search by `targetType`: `genesymbol`/`proteinname` (text), `geneid` (NCBI Gene ID), `proteinaccession` (UniProt). A `proteinname` has its Greek letters spelled out and superscript digits made plain before the search, and `lookedUpAs` reports the name searched (`β-lactamase` is searched as `beta-lactamase`). A `genesymbol` goes out as sent: `PPARγ` finds nothing, the official symbol is `PPARG`
+- Search by `targetType`: `genesymbol`/`proteinname` (text), `geneid` (NCBI Gene ID), `proteinaccession` (UniProt). A `proteinname` has its Greek letters spelled out and superscript digits and charge signs made plain before the search, and `lookedUpAs` reports the name searched (`β-lactamase` is searched as `beta-lactamase`). A `genesymbol` goes out as sent: `PPARγ` finds nothing, the official symbol is `PPARG`
 - A `genesymbol` matches across species. `geneid` and `proteinaccession` each pin one protein but return overlapping, different assay sets for it; union both for a complete list
 - Optional `assayType`: any of `confirmatory`, `screening`, `summary`, `doseresponse`, combined as a union, each AID once, in the target's order (`doseresponse` is a subset of `confirmatory`). `totalFound`, `offset`, and `nextOffset` then count the filtered set, `targetTotal` is the target's count before the filter, and `assayTypeFilter` names the types kept (joined with ", ")
 - An assay with no recorded method, or method `other` (common among ChEMBL-deposited assays), matches no type and drops out of every filtered result, so compare `targetTotal` with `totalFound` (EGFR by `genesymbol`: 4,627 AIDs, 2,489 confirmatory)
@@ -228,7 +234,7 @@ PubChem-specific:
 Agent-friendly output:
 
 - Per-CID `status` and `found` flags let callers branch on data instead of matching error strings
-- Batch tools return per-item results alongside `unresolvedIdentifiers`, `skippedCids`, `failedKinds`, and `failedTypes` rather than failing the whole call
+- Batch tools report individual misses and partial results in `unresolvedIdentifiers`, `failedIdentifiers`, `skippedCids`, `failedKinds`, and `failedTypes`
 - Capped lists disclose `truncated`, `shown`/`cap`, and `nextOffset`; oversized batches are served up to the cap, with `cappedInputs` and `unprocessed` reporting the rest
 - Failures carry a typed `reason` (e.g. `cid_not_found`, `missing_identifier_args`, `invalid_cid_query`) with recovery text
 
@@ -308,7 +314,7 @@ MCP_TRANSPORT_TYPE=http MCP_HTTP_PORT=3010 bun run start:http
 
 ### Prerequisites
 
-- [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+- [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 - No API keys required — PubChem's API is freely accessible.
 
 ### Installation
@@ -342,6 +348,7 @@ cp .env.example .env
 
 | Variable | Description | Default |
 |:---------|:------------|:--------|
+| `PUBCHEM_INFER_SEARCH_TYPE` | Set to `false` to require `searchType` in both the advertised schema and calls to `pubchem_search_compounds`. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | Port for HTTP server. | `3010` |
 | `MCP_HTTP_HOST` | Host for HTTP server. | `127.0.0.1` |

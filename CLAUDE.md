@@ -2,9 +2,9 @@
 
 **Server:** pubchem-mcp-server
 **Version:** 0.9.3
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -37,7 +37,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 - **Use `ctx.state`** for tenant-scoped storage. Never access persistence directly.
 - **Secrets in env vars only** — never hardcoded.
 - **Cut noise.** Add only what earns its place: no speculative generality, no guards for states the framework already prevents (Zod-validated params, classified errors), no abstraction until a third caller proves it, no option nothing sets.
-- **No API keys required** — PubChem's API is freely accessible. No server config schema exists.
+- **No API keys required.** `PUBCHEM_INFER_SEARCH_TYPE` defaults to true. Set it to false before startup to require `searchType` on `pubchem_search_compounds`. Keep the advertised schema and the handler in sync.
 - **Close the loop on issues.** When implementing work tracked by a GitHub issue, comment on the issue with what landed and close it. Do both — a comment without a close leaves stale issues open; a close without a comment leaves no record of what shipped. The comment is for future readers — state the concrete changes, not the conversation that produced them.
 
 ---
@@ -188,6 +188,8 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                              # createApp() entry point
+  input-handling.ts                     # Reject blank filters that would widen an assay search
+  config/server-config.ts               # Operator control over search mode inference
   services/
     pubchem/
       compound-status.ts                # Live/non-live status and preferred CID for compounds
@@ -203,9 +205,11 @@ src/
       xref-lookup.ts                    # Per-type xref lookup (PUG REST + PUG View CAS/EC), failure isolation
   mcp-server/
     tools/definitions/
-      search-compounds.tool.ts          # Search by name/SMILES/InChI/InChIKey/formula/structure/similarity/assay/mass
+      search-compounds.tool.ts          # Search by name/CAS/SMILES/InChI/InChIKey/formula/structure/similarity/assay/mass
+      resolve-identifiers.ts            # Identifier routing, unresolved inputs and collisions
+      search-by-plain-name.ts           # Name lookup, ion matching and spelling fallback
       get-compound-details.tool.ts      # Properties, descriptions, synonyms
-      get-compound-image.tool.ts        # 2D structure diagram (PNG)
+      get-compound-image.tool.ts        # PNG through ctx.content.image, metadata in structuredContent
       get-compound-3d-structure.tool.ts # 3D conformer as parsed JSON or raw SDF
       get-compound-safety.tool.ts       # GHS hazard classification
       get-compound-xrefs.tool.ts        # External database cross-references
@@ -216,7 +220,8 @@ src/
       untrusted-text.ts                 # Framing helpers for upstream text and caller echoes in content[]
       identifier-case.ts                # Case normalization for InChIKeys and protein accessions
       input-caps.ts                     # Per-call caps on ID batches and page sizes, cappedInputs disclosure, cids reader, positive 32-bit ID reader
-      name-spelling.ts                  # Plain spelling of compound and protein names (Greek letters spelled out, superscript digits made plain)
+      name-spelling.ts                  # Plain spelling of Greek letters, superscript digits and charge signs
+      printed-ion.ts                    # Check ion matches against the printed formula and charge
       property-names.ts                 # properties input element (PubChem's current names read as ours), dedupe
       index.ts                          # Barrel export
     resources/definitions/
@@ -372,6 +377,8 @@ bun publish --access public
 
 docker buildx build --platform linux/amd64,linux/arm64 \
   --build-arg APP_VERSION=<version> \
+  --build-arg BUILD_DATE=<RFC3339-timestamp> \
+  --build-arg VCS_REF=<commit-sha> \
   -t ghcr.io/cyanheads/pubchem-mcp-server:<version> \
   -t ghcr.io/cyanheads/pubchem-mcp-server:latest \
   --push .
@@ -383,7 +390,7 @@ mcp-publisher publish
 
 ## Checklist
 
-- [ ] `format()` renders all data the LLM needs — different clients forward different surfaces (Claude Code → `structuredContent`, Claude Desktop → `content[]`); both must carry the same data. Enforced by the `format-parity` linter
+- [ ] `format()` renders the structured result in `content[]` for clients that read only that surface. Keep binary media in `ctx.content` so the PNG reaches the caller once. The `format-parity` linter checks output fields.
 - [ ] Agent-facing context (empty-result notices, query/filter echo, pagination totals) declared in an `enrichment` block and populated via `ctx.enrich(...)` — reaches both surfaces automatically. Enrichment keys must be disjoint from `output` keys (`enrichment-output-collision` lint rule)
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
 - [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
@@ -394,6 +401,7 @@ mcp-publisher publish
 - [ ] If wrapping external API: normalization and `format()` preserve uncertainty; do not fabricate facts from missing upstream data
 - [ ] If wrapping external API: tests include at least one sparse payload case with omitted upstream fields
 - [ ] Registered in `createApp()` arrays (directly or via barrel exports)
+- [ ] Contract tests import `runToolContract` from `tests/helpers/run-tool-contract.ts` so they use the server's argument repairs.
 - [ ] Tests use `createMockContext()` from `@cyanheads/mcp-ts-core/testing` — pass `{ errors: myTool.errors }` when the handler under test declares a contract
 - [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name (lowercase `a-z`, `0-9`, `-`, `.` only); `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y <full package name>`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable (no `""`, no `${…}` besides `${PLUGIN_ROOT}`/`${PLUGIN_DATA}`): keys reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
 - [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name (never the npm scope — `lint:packaging` enforces this); `interface.shortDescription` from `package.json` description
