@@ -8,7 +8,6 @@
 
 import type { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
 import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
@@ -22,6 +21,7 @@ import {
   statusLookupCids,
   statusRequests,
 } from '../../../helpers/pubchem-status.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -92,14 +92,14 @@ afterEach(() => {
 });
 
 describe('pubchem_search_compounds advertised input schema (#45)', () => {
-  it('keeps a flat object root with no top-level combinator and only searchType required', () => {
+  it('keeps a flat object root with no top-level combinator and searchType optional by default', () => {
     const schema = advertisedInputSchema();
 
     expect(schema.type).toBe('object');
     expect(schema).not.toHaveProperty('oneOf');
     expect(schema).not.toHaveProperty('anyOf');
     expect(schema).not.toHaveProperty('allOf');
-    expect(schema.required).toEqual(['searchType']);
+    expect(schema.required).toBeUndefined();
   });
 
   it("names each mode's required fields in the searchType description", () => {
@@ -118,6 +118,39 @@ describe('pubchem_search_compounds advertised input schema (#45)', () => {
       /substructure, superstructure, and similarity require query and queryType/,
     );
   });
+});
+
+describe('searchType inference guards (#90)', () => {
+  it.each([
+    ['queryType', 'smiles', 'substructure, superstructure, similarity'],
+    ['formula', '', 'formula'],
+    ['allowOtherElements', false, 'formula'],
+    ['threshold', 90, 'similarity'],
+    ['aid', 1, 'assay'],
+    ['activeOnly', true, 'assay'],
+    ['massMin', 0, 'mass'],
+    ['massMax', 0, 'mass'],
+    ['massType', 'exact_mass', 'mass'],
+  ] as const)('names the modes for %s before lookup', async (field, value, modes) => {
+    const result = await runToolContract(searchCompounds, { query: 'caffeine', [field]: value });
+    expect(errorOf(result).data?.reason).toBe('missing_search_type');
+    expect(errorOf(result).message).toContain(field);
+    expect(errorOf(result).message).toContain(modes);
+    expect(textOf(result)).toContain(modes);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { query: '  ' }, { identifierType: 'name' as const }])(
+    'requires a lookup or an explicit search mode for %j',
+    async (args) => {
+      const result = await runToolContract(searchCompounds, args);
+      expect(errorOf(result).data?.reason).toBe('missing_search_type');
+      expect(textOf(result)).toContain(
+        'identifier, formula, substructure, superstructure, similarity, assay, mass',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('pubchem_search_compounds blank mode fields (#45)', () => {
@@ -236,7 +269,7 @@ describe('pubchem_search_compounds identifier mode reads query as identifiers[0]
 
     expect(errorOf(result).data?.reason).toBe('missing_identifier_args');
     expect(hintOf(result)).toBe(
-      'Set identifierType (name/smiles/inchi/inchikey) to the form of "caffeine", the identifier read from query.',
+      'Set identifierType (name/smiles/inchi/inchikey/cas) to the form of "caffeine", the identifier read from query.',
     );
     expect(textOf(result)).toContain('"caffeine", the identifier read from query');
     expect(fetchMock).not.toHaveBeenCalled();
@@ -250,7 +283,7 @@ describe('pubchem_search_compounds identifier mode reads query as identifiers[0]
 
     expect(errorOf(result).data?.reason).toBe('missing_identifier_args');
     expect(hintOf(result)).toBe(
-      `Set identifierType (name/smiles/inchi/inchikey) to the form of "${'n'.repeat(100)}…", the identifier read from query.`,
+      `Set identifierType (name/smiles/inchi/inchikey/cas) to the form of "${'n'.repeat(100)}…", the identifier read from query.`,
     );
   });
 
@@ -330,7 +363,7 @@ describe('pubchem_search_compounds identifier mode reads query as identifiers[0]
       query: 'notreal1zzz',
     });
 
-    const notice = `${readNotice('notreal1zzz')} 1 of 1 identifier(s) did not resolve to a CID: notreal1zzz. Verify spelling and that identifierType="name" matches the identifier form (name/smiles/inchi/inchikey).`;
+    const notice = `${readNotice('notreal1zzz')} 1 of 1 identifier(s) did not resolve to a CID: notreal1zzz. Verify spelling and that identifierType="name" matches the identifier form (name/smiles/inchi/inchikey/cas).`;
     expect(result.structuredContent as Content).toMatchObject({
       results: [],
       unresolvedIdentifiers: ['notreal1zzz'],
@@ -1521,7 +1554,7 @@ describe('pubchem_search_compounds assay mode (#68)', () => {
 
     expect(properties.searchType?.description).toMatch(/"assay"[^.]*requires aid/);
     expect(properties.aid).toMatchObject({ type: 'integer', minimum: 1 });
-    expect(advertisedInputSchema().required).toEqual(['searchType']);
+    expect(advertisedInputSchema().required).toBeUndefined();
   });
 });
 
@@ -2400,7 +2433,7 @@ describe('pubchem_search_compounds mass mode (#98)', () => {
     expect(properties.searchType?.description).toMatch(
       /"mass"[^.]*requires massType, massMin, and massMax/,
     );
-    expect(advertisedInputSchema().required).toEqual(['searchType']);
+    expect(advertisedInputSchema().required).toBeUndefined();
   });
 });
 

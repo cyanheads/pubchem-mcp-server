@@ -12,12 +12,22 @@
   "repository": "https://github.com/cyanheads/pubchem-mcp-server",
   "license": "Apache-2.0",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "pubchem", "chemistry", "cheminformatics"],
+  "userConfig": {
+    "PUBCHEM_INFER_SEARCH_TYPE": {
+      "title": "Infer compound search type",
+      "description": "Infer identifier searches when searchType is omitted. Set false to require searchType.",
+      "type": "boolean",
+      "default": true,
+      "required": false
+    }
+  },
   "mcpServers": {
     "pubchem-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/pubchem-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "PUBCHEM_INFER_SEARCH_TYPE": "${user_config.PUBCHEM_INFER_SEARCH_TYPE}"
       }
     }
   }

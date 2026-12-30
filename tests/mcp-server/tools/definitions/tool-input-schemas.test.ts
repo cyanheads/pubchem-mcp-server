@@ -200,6 +200,24 @@ describe('search_compounds offset leaves its ceiling to the handler (#76)', () =
   });
 });
 
+describe('compound identifier schema (#90, #134)', () => {
+  const schema = advertisedInputSchema(toolByName.get('pubchem_search_compounds')!);
+  it('advertises cas and explains where a match comes from', () => {
+    expect(at(schema, '/properties/identifierType')).toMatchObject({
+      enum: ['name', 'smiles', 'inchi', 'inchikey', 'cas'],
+      description: expect.stringMatching(
+        /"name" and "cas".*CAS Registry Numbers.*depositor.*registry check/,
+      ),
+    });
+    expect(at(schema, '/properties/searchType/description')).toContain('Omit only');
+  });
+  it('preserves the advertised defaults for explicit modes', () => {
+    expect(at(schema, '/properties/allowOtherElements/default')).toBe(false);
+    expect(at(schema, '/properties/activeOnly/default')).toBe(true);
+    expect(at(schema, '/properties/threshold/default')).toBe(90);
+  });
+});
+
 describe('search_compounds mass inputs (#98)', () => {
   const schema = () => advertisedInputSchema(toolByName.get('pubchem_search_compounds')!);
   const mass = (bounds: { massMin: number; massMax: number }) =>
@@ -219,7 +237,7 @@ describe('search_compounds mass inputs (#98)', () => {
   });
 
   it('keeps the mass fields optional, leaving their coupling to the handler', () => {
-    expect(at(schema(), '/required')).toEqual(['searchType']);
+    expect(at(schema(), '/required')).toBeUndefined();
   });
 
   it.each([

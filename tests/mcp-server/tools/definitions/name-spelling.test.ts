@@ -76,7 +76,10 @@ describe('plainSpelling', () => {
     ['¹⁸F-FDG', '18F-FDG'],
     ['x⁰¹²³⁴⁵⁶⁷⁸⁹', 'x0123456789'],
     ['PGF₂α', 'PGF₂alpha'],
-  ])('rewrites only the Greek letters and superscript digits of %j', (name, spelled) => {
+    ['Ca⁺ x⁻', 'Ca+ x-'],
+    ['SO₄²⁻', 'SO₄2-'],
+    ['α-Fe³⁺⁺-β', 'alpha-Fe3++-beta'],
+  ])('rewrites the Greek letters, superscript digits and charge signs of %j', (name, spelled) => {
     expect(plainSpelling(name)).toBe(spelled);
   });
 
@@ -88,7 +91,7 @@ describe('plainSpelling', () => {
     ['a Cyrillic look-alike', 'аВ-x'],
     ['Chinese', '阿司匹林'],
     ['subscript digits', 'vitamin B₁₂'],
-    ['superscript signs', 'Ca⁺ x⁻'],
+    ['ordinary signs and subscript signs', 'Ca+ x- x− ₊ ₋'],
     ['circled and fullwidth digits', '① １'],
     ['a non-breaking hyphen', 'beta‑carotene'],
     ['mathematical operators', '∂∇∑∏'],

@@ -8,17 +8,17 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchCompounds } from '@/mcp-server/tools/definitions/search-compounds.tool.js';
-import { initPubChemClient } from '@/services/pubchem/pubchem-client.js';
-import { readBlockquotes, readCommonMark } from '../../../helpers/commonmark.js';
+import { initPubChemClient, PubChemClient } from '@/services/pubchem/pubchem-client.js';
+import { readBlockquotes, readCommonMark, readTrailerValue } from '../../../helpers/commonmark.js';
 import {
   answerStatus,
   type Statuses,
   statusLookupCids,
   statusRequests,
 } from '../../../helpers/pubchem-status.js';
+import { runToolContract } from '../../../helpers/run-tool-contract.js';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -126,6 +126,363 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('identifier routing (#90, #134)', () => {
+  const key = 'RYYVLZVUVIJVGH-UHFFFAOYSA-N';
+  const water = 'InChI=1S/H2O/h1H2';
+  function noticeOf(result: Awaited<ReturnType<typeof runToolContract>>) {
+    const notice = readBlockquotes(textOf(result)).at(-1);
+    expect(result.structuredContent).toMatchObject({ notice });
+    return notice;
+  }
+
+  it.each([
+    ['CCO', 446195],
+    ['2,4-dinitrophenol', 1493],
+    ['50-78-2', 2244],
+  ] as const)('discloses even a successful name assumption for %s', async (query, cid) => {
+    routeIdentifiers({ [query]: [cid] });
+    const result = await runToolContract(searchCompounds, { query });
+    expect(requestsFor(query)).toBe(1);
+    expect(result.structuredContent).toMatchObject({
+      searchType: 'identifier',
+      results: [{ identifier: query, cid }],
+    });
+    expect(noticeOf(result)).toMatch(/Inferred.*identifier.*name.*identifierType="smiles"/);
+  });
+
+  it('routes each input, keeping collisions, partial rejections, misses and pagination together', async () => {
+    routeIdentifiers({
+      caffeine: [2519],
+      [key]: [2519],
+      [water]: [962],
+      'InChI=bad': unreadable,
+      nowhere: noCid,
+    });
+    const result = await runToolContract(searchCompounds, {
+      query: 'ignored',
+      identifiers: ['caffeine', ` ${key.toLowerCase()} `, water, 'InChI=bad', 'nowhere'],
+      maxResults: 1,
+    });
+    expect(fetchMock.mock.calls.slice(0, 3).map(([url]) => String(url))).toEqual([
+      `${PUG}/compound/name/caffeine/cids/JSON`,
+      `${PUG}/compound/inchikey/${key}/cids/JSON`,
+      `${PUG}/compound/inchi/cids/JSON`,
+    ]);
+    expect(result.structuredContent).toMatchObject({
+      results: [{ cid: 2519, identifier: 'caffeine' }],
+      unresolvedIdentifiers: ['InChI=bad', 'nowhere'],
+      totalFound: 2,
+      nextOffset: 1,
+    });
+    const notice = noticeOf(result);
+    for (const fragment of [
+      '0=name, 1=inchikey, 2=inchi, 3=inchi, 4=name',
+      'complete InChI',
+      'nowhere',
+      'all resolved to CID 2519',
+      'offset=1',
+    ])
+      expect(notice).toContain(fragment);
+    expect(notice).not.toContain('undefined');
+    expect(textOf(result)).toContain('Unresolved identifiers (2): `InChI=bad`, `nowhere`');
+  });
+
+  it('keeps the name hint on an empty page and when nothing resolves', async () => {
+    routeIdentifiers({ CCO: [446195], nowhere: noCid });
+    const past = await runToolContract(searchCompounds, { query: 'CCO', offset: 1 });
+    expect(noticeOf(past)).toMatch(/smiles.*offset 1 is past/);
+    const empty = await runToolContract(searchCompounds, { query: 'nowhere' });
+    expect(noticeOf(empty)).toMatch(/smiles.*did not resolve.*Verify spelling/);
+  });
+
+  it('honors explicit SMILES with no mode and does not advertise a name assumption', async () => {
+    routeIdentifiers({ CCO: [702] });
+    const result = await runToolContract(searchCompounds, {
+      query: 'CCO',
+      identifierType: 'smiles',
+    });
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe('smiles=CCO');
+    expect(noticeOf(result)).toMatch(/Inferred.*identifier/);
+    expect(noticeOf(result)).not.toContain('name');
+  });
+
+  it('lets a supplied type override the shape of every value and keeps identifiers over query', async () => {
+    routeIdentifiers({ [key]: noCid, [water]: noCid });
+    const result = await runToolContract(searchCompounds, {
+      identifierType: 'name',
+      query: 'ignored',
+      identifiers: [key, water],
+    });
+    expect(result.structuredContent).toMatchObject({
+      results: [],
+      unresolvedIdentifiers: [key, water],
+    });
+    expect(requestsFor(key)).toBe(1);
+    expect(requestsFor(water)).toBe(1);
+    expect(noticeOf(result)).toContain('supplied identifierType="name"');
+  });
+
+  it('keeps case and padding in an inferred nonstandard InChI', async () => {
+    const query = ' InChI=1/H2O/h1H2 ';
+    routeIdentifiers({ [query]: [962] });
+    const result = await runToolContract(searchCompounds, { query });
+    expect(new URLSearchParams(String(fetchMock.mock.calls[0]?.[1]?.body)).get('inchi')).toBe(
+      query,
+    );
+    expect(result.structuredContent).toMatchObject({ results: [{ identifier: query, cid: 962 }] });
+    expect(noticeOf(result)).toContain('identifierType="inchi"');
+  });
+
+  it('reports all inferred rejection types without losing the typed reason', async () => {
+    routeIdentifiers({ 'InChI=bad': unreadable, bad: unreadable });
+    const result = await runToolContract(searchCompounds, { identifiers: ['InChI=bad', 'bad'] });
+    expect(errorOf(result).data?.reason).toBe('identifier_rejected');
+    for (const label of ['InChI strings', 'compound names']) {
+      expect(errorOf(result).message).toContain(label);
+      expect(textOf(result)).toContain(label);
+    }
+  });
+
+  it.each(['cas', 'CAS', ' Cas '])(
+    'sends %s queries to the name route unchanged',
+    async (identifierType) => {
+      routeIdentifiers({ '50-78-2': [2244] });
+      const args: Record<string, unknown> = {
+        searchType: 'identifier',
+        identifierType,
+        query: '50-78-2',
+      };
+      const result = await runToolContract(searchCompounds, args);
+      expect(requestsFor('50-78-2')).toBe(1);
+      expect(result.structuredContent).toMatchObject({
+        results: [{ cid: 2244, identifier: '50-78-2' }],
+      });
+      expect(textOf(result)).toContain('2244 (live) (`50-78-2`)');
+    },
+  );
+
+  it('keeps a CAS hit and the miss with compound-name advice on both surfaces', async () => {
+    routeIdentifiers({ '1115-70-4': [14219], '1330-20-7': noCid });
+    const result = await runToolContract(searchCompounds, {
+      identifierType: 'cas',
+      identifiers: ['1115-70-4', '1330-20-7'],
+    });
+    expect(result.structuredContent).toMatchObject({
+      results: [{ cid: 14219 }],
+      unresolvedIdentifiers: ['1330-20-7'],
+    });
+    expect(textOf(result)).toContain('14219 (live) (`1115-70-4`)');
+    expect(textOf(result)).toContain('Unresolved identifiers (1): `1330-20-7`');
+    expect(noticeOf(result)).toMatch(
+      /Inferred.*identifier.*without its CAS number.*compound.s name/,
+    );
+  });
+
+  it('keeps explicit name lookups on the name route even for CAS numbers, keys and SMILES', async () => {
+    const key = 'ryyvlzvuvijvgh-uhfffaoysa-n';
+    routeIdentifiers({ '50-78-2': [2244], CCO: [446195], [key]: noCid });
+    const result = await runToolContract(searchCompounds, {
+      searchType: 'identifier',
+      identifierType: 'name',
+      identifiers: ['50-78-2', 'CCO', key],
+      query: 'ignored',
+      allowOtherElements: false,
+      threshold: 90,
+      activeOnly: true,
+    });
+    expect(result.structuredContent).toMatchObject({
+      results: [{ cid: 2244 }, { cid: 446195 }],
+      unresolvedIdentifiers: [key],
+    });
+    expect(fetchMock.mock.calls.slice(0, 3).map(([url]) => String(url))).toEqual(
+      ['50-78-2', 'CCO', key].map((id) => `${PUG}/compound/name/${id}/cids/JSON`),
+    );
+    expect(textOf(result)).not.toContain('Inferred');
+  });
+});
+
+describe('identifier batch — incomplete printed ion checks', () => {
+  const batch = ['ethanol', 'O²⁻', 'water'];
+
+  it('shares only confirmed spelling misses for one call budget, with cancellation and expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new PubChemClient();
+      const read = (spelling: string) =>
+        client.searchIonByName(spelling, new AbortController().signal);
+      const hit = () =>
+        Response.json({
+          PropertyTable: { Properties: [{ CID: 190217, Charge: -2, MolecularFormula: 'O-2' }] },
+        });
+      fetchMock.mockImplementation(async () => answer(noCid));
+      expect(await read('O2-')).toEqual([]);
+      expect(await read('O2-')).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await expect(client.searchIonByName('O2-', AbortSignal.abort())).rejects.toMatchObject({
+        code: JsonRpcErrorCode.RequestCancelled,
+      });
+      fetchMock.mockResolvedValueOnce(answer(throttled)).mockResolvedValueOnce(hit());
+      await expect(read('O(2-)')).rejects.toMatchObject({ code: JsonRpcErrorCode.RateLimited });
+      expect(await read('O(2-)')).toMatchObject([{ cid: 190217 }]);
+      await vi.advanceTimersByTimeAsync(50_000);
+      fetchMock.mockResolvedValueOnce(hit());
+      expect(await read('O2-')).toMatchObject([{ cid: 190217 }]);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  function serveBatch(failure: Response) {
+    fetchMock.mockImplementation(async (input, init) => {
+      const status = answerStatus(input, init);
+      if (status) return status;
+      const route = decodeURIComponent(String(input)).slice(PUG.length);
+      switch (route) {
+        case '/compound/name/ethanol/cids/JSON':
+          return answer([702]);
+        case '/compound/name/water/cids/JSON':
+          return answer([962]);
+        case '/compound/name/O2-/property/MolecularFormula,Charge/JSON':
+        case '/compound/name/O²⁻/property/MolecularFormula,Charge/JSON':
+          return answer(noCid);
+        case '/compound/name/O(2-)/property/MolecularFormula,Charge/JSON':
+          return failure.clone();
+        default:
+          throw new Error(`Unexpected route ${route}`);
+      }
+    });
+  }
+
+  it('reserves enough time to hydrate a confirmed CID after an ion lookup stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(async (input, init) => {
+        const status = answerStatus(input, init);
+        if (status) return status;
+        const route = decodeURIComponent(String(input)).slice(PUG.length);
+        switch (route) {
+          case '/compound/name/ethanol/cids/JSON':
+            return answer([702]);
+          case '/compound/name/O2-/property/MolecularFormula,Charge/JSON':
+            return answer(noCid);
+          case '/compound/name/O(2-)/property/MolecularFormula,Charge/JSON':
+            return new Response(
+              new ReadableStream({
+                start(controller) {
+                  init?.signal?.addEventListener(
+                    'abort',
+                    () => controller.error(init.signal?.reason),
+                    { once: true },
+                  );
+                },
+              }),
+            );
+          case '/compound/cid/702/property/Title/JSON':
+            return Response.json({
+              PropertyTable: { Properties: [{ CID: 702, Title: 'Ethanol' }] },
+            });
+          default:
+            throw new Error(`Unexpected route ${route}`);
+        }
+      });
+      const pending = runToolContract(searchCompounds, {
+        identifiers: ['ethanol', 'O²⁻'],
+        properties: ['Title'],
+      });
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.structuredContent).toMatchObject({
+        results: [{ cid: 702, live: true, properties: { Title: 'Ethanol' } }],
+        failedIdentifiers: [{ identifier: 'O²⁻', retryable: true }],
+        totalFoundAtLeast: 1,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [403, false],
+    [422, false],
+    [429, true],
+    [503, true],
+  ] as const)(
+    'keeps other CIDs when the alternate spelling returns %i',
+    async (status, retryable) => {
+      serveBatch(
+        Response.json({ Fault: { Code: 'PUGREST.Fault', Message: 'Unavailable' } }, { status }),
+      );
+      const result = await runToolContract(searchCompounds, {
+        searchType: 'identifier',
+        identifierType: 'name',
+        identifiers: batch,
+      });
+      expect(result.structuredContent).toMatchObject({
+        results: [{ cid: 702 }, { cid: 962 }],
+        failedIdentifiers: [{ identifier: 'O²⁻', retryable }],
+        totalFoundAtLeast: 2,
+      });
+      for (const field of ['unresolvedIdentifiers', 'totalFound', 'nextOffset', 'truncated']) {
+        expect(result.structuredContent).not.toHaveProperty(field);
+      }
+      const text = textOf(result);
+      expect(text).toContain(`\`O²⁻\` (retryable: ${retryable})`);
+      expect(readTrailerValue(text, 'totalFoundAtLeast')).toBe('2');
+      const [notice] = readBlockquotes(text);
+      expect(notice).toContain('could not verify');
+      expect(notice?.includes('Retry')).toBe(retryable);
+      expect(result.structuredContent).toHaveProperty('notice', notice);
+    },
+  );
+
+  it.each([0, 1, 2])(
+    'pages only confirmed hits at offset %i when charge data is unavailable',
+    async (offset) => {
+      serveBatch(
+        Response.json({
+          PropertyTable: { Properties: [{ CID: 190217, MolecularFormula: 'O-2' }] },
+        }),
+      );
+      const result = await runToolContract(searchCompounds, {
+        identifiers: batch,
+        maxResults: 1,
+        offset,
+      });
+      expect(result.structuredContent).toMatchObject({
+        results: [{ cid: 702 }, { cid: 962 }].slice(offset, offset + 1),
+        failedIdentifiers: [{ identifier: 'O²⁻', retryable: true }],
+        totalFoundAtLeast: 2,
+        offset,
+      });
+      if (offset === 0) {
+        expect(result.structuredContent).toMatchObject({ nextOffset: 1, truncated: true });
+      } else {
+        expect(result.structuredContent).not.toHaveProperty('nextOffset');
+      }
+      const [notice] = readBlockquotes(textOf(result));
+      expect(notice).toContain('could not verify');
+      expect(notice).not.toContain('PubChem reports no match count');
+      expect(result.structuredContent).toHaveProperty('notice', notice);
+    },
+  );
+
+  it('keeps a real miss distinct and propagates the failure if no identifier resolved', async () => {
+    serveBatch(answer(noCid));
+    const missed = await runToolContract(searchCompounds, { identifiers: ['O²⁻', 'ethanol'] });
+    expect(missed.structuredContent).toMatchObject({
+      unresolvedIdentifiers: ['O²⁻'],
+      totalFound: 1,
+    });
+    expect(missed.structuredContent).not.toHaveProperty('failedIdentifiers');
+    initPubChemClient();
+    serveBatch(answer(throttled));
+    const failed = await runToolContract(searchCompounds, { query: 'O²⁻' });
+    expect(errorOf(failed).code).toBe(JsonRpcErrorCode.RateLimited);
+  });
 });
 
 describe('identifier batch — call-fatal upstream failures are never absorbed', () => {
@@ -408,7 +765,7 @@ describe('identifier batch — caller text in notices and error messages (#74)',
 
     expect(result.structuredContent).toMatchObject({ unresolvedIdentifiers: [HOSTILE, LONG] });
     expect(noticeOf(result)).toBe(
-      `2 of 3 identifier(s) did not resolve to a CID: ${HOSTILE}, ${LONG_ECHO}. Verify spelling and that identifierType="name" matches the identifier form (name/smiles/inchi/inchikey).`,
+      `2 of 3 identifier(s) did not resolve to a CID: ${HOSTILE}, ${LONG_ECHO}. Verify spelling and that identifierType="name" matches the identifier form (name/smiles/inchi/inchikey/cas).`,
     );
     expect(renderedNoticeOf(result)).toBe(noticeOf(result));
     expect(readCommonMark(textOf(result))).not.toContain('⟨heading_open⟩');
@@ -503,7 +860,7 @@ describe('identifier batch — Greek letters in names (#129)', () => {
   const READ_AS_LATIN =
     'PubChem can read a Greek letter as a Latin one (α as a), so check that each is the compound you mean, for example with pubchem_get_compound_details.';
   const SPELLING_ADVICE =
-    'Verify spelling and that identifierType="name" matches the identifier form (name/smiles/inchi/inchikey).';
+    'Verify spelling and that identifierType="name" matches the identifier form (name/smiles/inchi/inchikey/cas).';
 
   const nameBatch = (identifiers: string[], extra: Record<string, unknown> = {}) => ({
     searchType: 'identifier' as const,
@@ -1013,7 +1370,7 @@ describe('identifier batch — full InChI strings (#80)', () => {
       unresolvedIdentifiers: [ALKANE_C123],
       totalFound: 1,
     });
-    const notice = `1 of 2 identifier(s) did not resolve to a CID: ${ALKANE_C123.slice(0, 100)}…. Verify spelling and that identifierType="inchi" matches the identifier form (name/smiles/inchi/inchikey).`;
+    const notice = `1 of 2 identifier(s) did not resolve to a CID: ${ALKANE_C123.slice(0, 100)}…. Verify spelling and that identifierType="inchi" matches the identifier form (name/smiles/inchi/inchikey/cas).`;
     expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
     const text = textOf(result);
     expect(text).toContain(notice);

@@ -41,7 +41,7 @@ export const searchAssays = tool('pubchem_search_assays', {
     targetQuery: z
       .string()
       .describe(
-        'Target identifier. Examples: "EGFR" (genesymbol), "Epidermal growth factor receptor" (proteinname; a Greek letter is spelled out before lookup, β as beta, and a superscript digit made plain, as protein names in PubChem have them), "1956" (geneid), "P00533" (proteinaccession; uppercased before lookup, except a PDB chain ID such as the "A" in "1ZHH_A", which is kept as given).',
+        'Target identifier. Examples: "EGFR" (genesymbol), "Epidermal growth factor receptor" (proteinname), "1956" (geneid), "P00533" (proteinaccession; uppercased before lookup, except a PDB chain ID such as the "A" in "1ZHH_A", which is kept as given). In protein names, Greek letters are spelled out and superscript digits and signs made plain (β as beta, Ca²⁺ as Ca2+).',
       ),
     assayType: z
       .array(z.enum(ASSAY_LIST_TYPES))
@@ -88,7 +88,7 @@ export const searchAssays = tool('pubchem_search_assays', {
       .string()
       .optional()
       .describe(
-        'The protein name PubChem was searched for in place of targetQuery: each Greek letter spelled out (β as beta) and each superscript digit made plain (² as 2). Present only for a proteinname holding one.',
+        'Protein name searched in place of targetQuery, with Greek letters spelled out and superscript digits and charge signs made plain (β as beta, ² as 2, ⁺ as +, ⁻ as -). Present only when the spelling changed.',
       ),
     totalFound: z
       .number()

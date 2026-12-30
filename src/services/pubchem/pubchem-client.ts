@@ -4,6 +4,7 @@
  * @module services/pubchem/pubchem-client
  */
 
+import { hash } from 'node:crypto';
 import {
   JsonRpcErrorCode,
   McpError,
@@ -213,6 +214,8 @@ class RateLimiter {
  * behind every request, of any call, that is not marked. */
 type FetchInit = Omit<RequestInit, 'signal'> & {
   signal: AbortSignal | undefined;
+  /** Leave this much of the call budget for requests that depend on the batch. */
+  reserveMs?: number;
   sideLookup?: true;
   yields?: true;
 };
@@ -240,6 +243,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
  * bodies, and retry backoff. It sits below the 60 s default request timeout of MCP SDK clients,
  * so a slow or hung upstream reaches the caller as this server's `Timeout`, not the client's. */
 const CALL_BUDGET_MS = 50_000;
+const REQUESTS_PER_SECOND = 5;
 
 /** When each call's budget runs out, keyed by the call's cancellation signal — the one object
  * every request of a call already carries, and a new one per call. The call's first request
@@ -1127,7 +1131,13 @@ export class PubChemClient {
   private readonly viewBase = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug_view';
   private readonly sdqBase = 'https://pubchem.ncbi.nlm.nih.gov/sdq/sdqagent.cgi';
   private readonly linkDbBase = 'https://pubchem.ncbi.nlm.nih.gov/link_db/link_db_server.cgi';
-  private readonly rateLimiter = new RateLimiter(5);
+  private readonly rateLimiter = new RateLimiter(REQUESTS_PER_SECOND);
+  /** Repeated pages and overlapping batches can otherwise queue three requests per missed ion.
+   * Keep only definitive misses for one budget's worth of slots, keyed by a fixed-size digest. */
+  private readonly missingIonSpellings = new TtlCache<string, true>(
+    CALL_BUDGET_MS,
+    (CALL_BUDGET_MS / 1000) * REQUESTS_PER_SECOND,
+  );
   /** Whether each CID is live, as {@link getLiveStatus} last read it. */
   private readonly liveCache = new TtlCache<number, boolean>(STATUS_TTL_MS, STATUS_CACHE_MAX);
   /** The CID PubChem answered for each CID, itself included, as {@link getPreferredCids} last
@@ -1173,7 +1183,7 @@ export class PubChemClient {
    * failed upstream. */
   private async fetchResponse<T>(
     url: string,
-    { signal, sideLookup, yields, ...init }: FetchInit,
+    { signal, sideLookup, yields, reserveMs = 0, ...init }: FetchInit,
     read: (response: Response) => Promise<T>,
   ): Promise<T> {
     const method = init.method ?? 'GET';
@@ -1182,9 +1192,11 @@ export class PubChemClient {
       additionalContext: { url, method },
     });
     try {
-      const budgetLeftMs = callBudgetLeft(signal);
+      const budgetLeftMs = callBudgetLeft(signal) - reserveMs;
       if (budgetLeftMs <= 0) {
-        throw timeout(`The call spent its ${CALL_BUDGET_MS}ms budget before this request.`);
+        throw timeout(
+          `The call spent its ${CALL_BUDGET_MS - reserveMs}ms budget before this request.`,
+        );
       }
       return await withRetry(
         async (attempt) => {
@@ -1354,6 +1366,47 @@ export class PubChemClient {
       `${this.pugBase}/compound/name/${encodeURIComponent(name)}/cids/JSON`,
       { signal },
     );
+  }
+
+  /** Return the evidence for a printed ion in the name lookup itself. A synonym alone
+   * cannot distinguish a stoichiometric count from a charge (Ca₂+ also finds Ca+2). */
+  async searchIonByName(name: string, signal: AbortSignal) {
+    if (signal.aborted) throw cancellation(signal.reason);
+    const key = hash('sha256', name);
+    if (this.missingIonSpellings.get(key)) return [];
+    const url = `${this.pugBase}/compound/name/${encodeURIComponent(name)}/property/MolecularFormula,Charge/JSON`;
+    try {
+      // Even if all spellings stall, the other CIDs still need their status and properties.
+      const rows = await this.fetchPropertyRows(url, { signal, reserveMs: SIDE_LOOKUP_MS });
+      return rows.flatMap(({ CID, MolecularFormula, Charge }) => {
+        if (CID === 0) return [];
+        if (
+          !Number.isInteger(CID) ||
+          CID < 1 ||
+          typeof MolecularFormula !== 'string' ||
+          !MolecularFormula ||
+          typeof Charge !== 'number' ||
+          !Number.isInteger(Charge)
+        ) {
+          throw serviceUnavailable(
+            'PubChem omitted the CID, molecular formula or charge needed to identify an ion.',
+          );
+        }
+        return [{ cid: CID, formula: MolecularFormula, charge: Charge }];
+      });
+    } catch (error) {
+      if (isNotFound(error)) {
+        if (faultOf(error)?.startsWith('PUGREST.NotFound:'))
+          this.missingIonSpellings.set(key, true);
+        return [];
+      }
+      if (!isBadRequest(error)) throw error;
+      throw queryRejected(
+        error,
+        'PubChem could not interpret the identifier.',
+        'identifier_rejected',
+      );
+    }
   }
 
   searchBySmiles(smiles: string, signal?: AbortSignal): Promise<number[]> {

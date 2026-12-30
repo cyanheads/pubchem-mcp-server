@@ -22,6 +22,7 @@
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
         "NODE_ENV": "production",
+        "PUBCHEM_INFER_SEARCH_TYPE": "${user_config.PUBCHEM_INFER_SEARCH_TYPE}",
         "MCP_LOG_LEVEL": "${user_config.MCP_LOG_LEVEL}"
       }
     }
@@ -34,6 +35,13 @@
   "tools_generated": true,
   "prompts_generated": true,
   "user_config": {
+    "PUBCHEM_INFER_SEARCH_TYPE": {
+      "title": "Infer compound search type",
+      "description": "Infer identifier searches when searchType is omitted. Set false to require searchType.",
+      "type": "boolean",
+      "default": true,
+      "required": false
+    },
     "MCP_LOG_LEVEL": {
       "title": "Log Level",
       "description": "Minimum log level for output (debug, info, warn, error).",
